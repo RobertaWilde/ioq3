@@ -128,12 +128,12 @@ qboolean	CL_GetSnapshot( int snapshotNumber, snapshot_t *snapshot ) {
 	}
 
 	// if the frame has fallen out of the circular buffer, we can't return it
-	if ( cl.snap.messageNum - snapshotNumber >= PACKET_BACKUP ) {
+	if ( cl.snap.messageNum - snapshotNumber >= CL_SNAPSHOT_BACKUP ) {
 		return qfalse;
 	}
 
 	// if the frame is not valid, we can't return it
-	clSnap = &cl.snapshots[snapshotNumber & PACKET_MASK];
+	clSnap = &cl.snapshots[snapshotNumber & CL_SNAPSHOT_MASK];
 	if ( !clSnap->valid ) {
 		return qfalse;
 	}
@@ -260,10 +260,10 @@ qboolean CL_GetServerCommand( int serverCommandNumber ) {
 	char	*s;
 	char	*cmd;
 	static char bigConfigString[BIG_INFO_STRING];
-	int argc;
+	int argc, historyIndex;
 
 	// if we have irretrievably lost a reliable command, drop the connection
-	if ( serverCommandNumber <= clc.serverCommandSequence - MAX_RELIABLE_COMMANDS ) {
+	if ( serverCommandNumber <= clc.serverCommandSequence - CL_SERVER_COMMAND_BACKUP ) {
 		// when a demo record was started after the client got a whole bunch of
 		// reliable commands then the client never got those first reliable commands
 		if ( clc.demoplaying )
@@ -277,7 +277,15 @@ qboolean CL_GetServerCommand( int serverCommandNumber ) {
 		return qfalse;
 	}
 
-	s = clc.serverCommands[ serverCommandNumber & ( MAX_RELIABLE_COMMANDS - 1 ) ];
+	if ( serverCommandNumber <= clc.serverCommandSequence - MAX_RELIABLE_COMMANDS ) {
+		historyIndex = serverCommandNumber & CL_SERVER_COMMAND_MASK;
+		if ( clc.serverCommandHistorySequence[ historyIndex ] != serverCommandNumber ) {
+			return qfalse;
+		}
+		s = clc.serverCommandHistory[ historyIndex ];
+	} else {
+		s = clc.serverCommands[ serverCommandNumber & ( MAX_RELIABLE_COMMANDS - 1 ) ];
+	}
 	clc.lastExecutedServerCommand = serverCommandNumber;
 
 	Com_DPrintf( "serverCommand: %i : %s\n", serverCommandNumber, s );
@@ -797,6 +805,142 @@ void CL_CGameRendering( stereoFrame_t stereo ) {
 	VM_Debug( 0 );
 }
 
+/*
+=================
+CL_IsSpectator
+
+The delay scheduler is intentionally limited to spectator sessions.  A
+playing client still uses the normal time delta path, so target delay zero
+and joining a team both return to the ordinary client behaviour.
+=================
+*/
+static qboolean CL_IsSpectator( void ) {
+	if ( !cl.snap.valid || clc.demoplaying ) {
+		return qfalse;
+	}
+	if ( cl.snap.ps.persistant[PERS_TEAM] == TEAM_SPECTATOR ) {
+		return qtrue;
+	}
+	return cl.snap.ps.pm_type == PM_SPECTATOR ? qtrue : qfalse;
+}
+
+static int CL_SpectatorDelayTarget( void ) {
+	int target;
+
+	if ( !cl_spectatorDelay ) {
+		return 0;
+	}
+	target = cl_spectatorDelay->integer;
+	if ( target < 0 ) {
+		target = 0;
+	} else if ( target > SPECTATOR_DELAY_MAX_MS ) {
+		target = SPECTATOR_DELAY_MAX_MS;
+	}
+	return target;
+}
+
+static void CL_SpectatorDelayResetTime( void ) {
+	// Leaving delayed playback or setting the target to zero must not leave
+	// the normal time delta pointing at the old buffer position.
+	SpectatorDelay_Reset( &cl.spectatorDelay );
+	cl.serverTimeDelta = cl.snap.serverTime - cls.realtime;
+}
+
+/*
+=================
+CL_UpdateSpectatorDelay
+
+Returns true when delayed spectator playback owns cl.serverTime for this
+frame.  The session itself keeps the target delay, current buffer and
+playback speed state; this function only feeds it the latest received
+server time and applies the resulting playhead.
+=================
+*/
+static qboolean CL_UpdateSpectatorDelay( void ) {
+	spectatorDelaySession_t *session;
+	int target;
+
+	session = &cl.spectatorDelay;
+	if ( !CL_IsSpectator() ) {
+		if ( session->active ) {
+			CL_SpectatorDelayResetTime();
+		}
+		return qfalse;
+	}
+
+	target = CL_SpectatorDelayTarget();
+	if ( target <= 0 ) {
+		if ( session->active ) {
+			CL_SpectatorDelayResetTime();
+		}
+		return qfalse;
+	}
+
+	if ( !session->active ) {
+		SpectatorDelay_Init( session, target, cl.snap.serverTime );
+	} else if ( session->targetDelayMs != target ) {
+		SpectatorDelay_SetTarget( session, target );
+	}
+
+	cl.serverTime = SpectatorDelay_Advance( session, cl.snap.serverTime, cls.frametime );
+	cl.oldServerTime = cl.serverTime;
+	cl.newSnapshots = qfalse;
+	return qtrue;
+}
+
+void CL_SpectatorDelayPrintStats( void ) {
+	spectatorDelaySession_t *session;
+	double averageDeviation;
+
+	session = &cl.spectatorDelay;
+	if ( !session->active ) {
+		Com_Printf( "spectator delay: inactive (target %d ms)\n", CL_SpectatorDelayTarget() );
+		return;
+	}
+
+	averageDeviation = session->stats.deviationSamples > 0
+		? session->stats.absDeviationSumMs / session->stats.deviationSamples
+		: 0.0;
+	Com_Printf( "spectator delay: target %d ms  buffer %d ms  speed %.2fx  state %s\n",
+		session->targetDelayMs, session->currentBufferMs, session->playbackSpeed,
+		SpectatorDelay_StateName( session->playbackState ) );
+	Com_Printf( "  deviation %d ms  avg|deviation| %.1f ms  min %d ms  max %d ms  "
+		"underruns %d  overruns %d  fast %d  slow %d  paused %d\n",
+		session->stats.deviationMs, averageDeviation, session->stats.minDeviationMs,
+		session->stats.maxDeviationMs, session->stats.underrunFrames,
+		session->stats.overrunFrames, session->stats.fastForwardFrames,
+		session->stats.slowMotionFrames, session->stats.pausedFrames );
+}
+
+void CL_SpectatorDelay_f( void ) {
+	const char *arg;
+	int target;
+
+	if ( Cmd_Argc() < 2 ) {
+		CL_SpectatorDelayPrintStats();
+		return;
+	}
+
+	arg = Cmd_Argv( 1 );
+	if ( !Q_stricmp( arg, "stats" ) ) {
+		CL_SpectatorDelayPrintStats();
+		return;
+	}
+	if ( !Q_stricmp( arg, "reset" ) ) {
+		SpectatorDelay_Reset( &cl.spectatorDelay );
+		CL_SpectatorDelayPrintStats();
+		return;
+	}
+
+	target = atoi( arg );
+	Cvar_Set( "cl_spectatorDelay", va( "%d", target ) );
+	CL_SpectatorDelayPrintStats();
+}
+
+void CL_SpectatorDelayStats_f( void ) {
+	CL_SpectatorDelayPrintStats();
+}
+
 
 /*
 =================
@@ -985,6 +1129,14 @@ void CL_SetCGameTime( void ) {
 	if ( clc.demoplaying && cl_freezeDemo->integer ) {
 		// cl_freezeDemo is used to lock a demo in place for single frame advances
 
+	} else if ( CL_UpdateSpectatorDelay() ) {
+		static int nextStatsPrint;
+
+		if ( cl_spectatorDelayStats && cl_spectatorDelayStats->integer &&
+			cls.realtime >= nextStatsPrint ) {
+			CL_SpectatorDelayPrintStats();
+			nextStatsPrint = cls.realtime + 1000;
+		}
 	} else {
 		// cl_timeNudge is a user adjustable cvar that allows more
 		// or less latency to be added in the interest of better 

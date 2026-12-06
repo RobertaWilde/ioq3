@@ -27,6 +27,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../ui/ui_public.h"
 #include "keys.h"
 #include "snd_public.h"
+#include "cl_spectator_delay.h"
 #include "../cgame/cg_public.h"
 #include "../game/bg_public.h"
 
@@ -83,10 +84,19 @@ typedef struct {
 	int		p_realtime;			// cls.realtime when packet was sent
 } outPacket_t;
 
-// the parseEntities array must be large enough to hold PACKET_BACKUP frames of
+// Spectator delay playback needs more history than the network delta window.
+// Keep PACKET_BACKUP for protocol/delta bounds, but retain enough client
+// snapshots to cover the maximum supported spectator target delay.
+#define CL_SNAPSHOT_BACKUP	256
+#define CL_SNAPSHOT_MASK	( CL_SNAPSHOT_BACKUP - 1 )
+
+#define CL_SERVER_COMMAND_BACKUP	1024
+#define CL_SERVER_COMMAND_MASK		( CL_SERVER_COMMAND_BACKUP - 1 )
+
+// the parseEntities array must be large enough to hold CL_SNAPSHOT_BACKUP frames of
 // entities, so that when a delta compressed message arives from the server
 // it can be un-deltad from the original 
-#define	MAX_PARSE_ENTITIES	( PACKET_BACKUP * MAX_SNAPSHOT_ENTITIES )
+#define	MAX_PARSE_ENTITIES	( CL_SNAPSHOT_BACKUP * MAX_SNAPSHOT_ENTITIES )
 
 extern int g_console_field_width;
 
@@ -104,6 +114,8 @@ typedef struct {
 	qboolean	extrapolatedSnapshot;	// set if any cgame frame has been forced to extrapolate
 									// cleared when CL_AdjustTimeDelta looks at it
 	qboolean	newSnapshots;		// set on parse of any valid packet
+
+	spectatorDelaySession_t	spectatorDelay;
 
 	gameState_t	gameState;			// configstrings
 	char		mapname[MAX_QPATH];	// extracted from CS_SERVERINFO
@@ -136,7 +148,7 @@ typedef struct {
 	int			serverId;			// included in each client message so the server
 												// can tell if it is for a prior map_restart
 	// big stuff at end of structure so most offsets are 15 bits or less
-	clSnapshot_t	snapshots[PACKET_BACKUP];
+	clSnapshot_t	snapshots[CL_SNAPSHOT_BACKUP];
 
 	entityState_t	entityBaselines[MAX_GENTITIES];	// for delta compression when not in previous frame
 
@@ -193,6 +205,8 @@ typedef struct {
 	int			serverCommandSequence;
 	int			lastExecutedServerCommand;		// last server command grabbed or executed with CL_GetServerCommand
 	char		serverCommands[MAX_RELIABLE_COMMANDS][MAX_STRING_CHARS];
+	char		serverCommandHistory[CL_SERVER_COMMAND_BACKUP][MAX_STRING_CHARS];
+	int			serverCommandHistorySequence[CL_SERVER_COMMAND_BACKUP];
 
 	// file transfer from server
 	fileHandle_t download;
@@ -376,6 +390,8 @@ extern	cvar_t	*cl_showSend;
 extern	cvar_t	*cl_timeNudge;
 extern	cvar_t	*cl_showTimeDelta;
 extern	cvar_t	*cl_freezeDemo;
+extern	cvar_t	*cl_spectatorDelay;
+extern	cvar_t	*cl_spectatorDelayStats;
 
 extern	cvar_t	*cl_yawspeed;
 extern	cvar_t	*cl_pitchspeed;
@@ -607,6 +623,9 @@ qboolean CL_GameCommand( void );
 void CL_CGameRendering( stereoFrame_t stereo );
 void CL_SetCGameTime( void );
 void CL_FirstSnapshot( void );
+void CL_SpectatorDelay_f( void );
+void CL_SpectatorDelayStats_f( void );
+void CL_SpectatorDelayPrintStats( void );
 void CL_ShaderStateChanged(void);
 
 //

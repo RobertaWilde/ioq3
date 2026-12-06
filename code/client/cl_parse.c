@@ -245,7 +245,7 @@ void CL_ParseSnapshot( msg_t *msg ) {
 		old = NULL;
 		clc.demowaiting = qfalse;	// we can start recording now
 	} else {
-		old = &cl.snapshots[newSnap.deltaNum & PACKET_MASK];
+		old = &cl.snapshots[newSnap.deltaNum & CL_SNAPSHOT_MASK];
 		if ( !old->valid ) {
 			// should never happen
 			Com_Printf ("Delta from invalid frame (not supposed to happen!).\n");
@@ -295,11 +295,11 @@ void CL_ParseSnapshot( msg_t *msg ) {
 	// time we wrap around in the buffer
 	oldMessageNum = cl.snap.messageNum + 1;
 
-	if ( newSnap.messageNum - oldMessageNum >= PACKET_BACKUP ) {
-		oldMessageNum = newSnap.messageNum - ( PACKET_BACKUP - 1 );
+	if ( newSnap.messageNum - oldMessageNum >= CL_SNAPSHOT_BACKUP ) {
+		oldMessageNum = newSnap.messageNum - ( CL_SNAPSHOT_BACKUP - 1 );
 	}
 	for ( ; oldMessageNum < newSnap.messageNum ; oldMessageNum++ ) {
-		cl.snapshots[oldMessageNum & PACKET_MASK].valid = qfalse;
+		cl.snapshots[oldMessageNum & CL_SNAPSHOT_MASK].valid = qfalse;
 	}
 
 	// copy to the current good spot
@@ -314,7 +314,7 @@ void CL_ParseSnapshot( msg_t *msg ) {
 		}
 	}
 	// save the frame off in the backup array for later delta comparisons
-	cl.snapshots[cl.snap.messageNum & PACKET_MASK] = cl.snap;
+	cl.snapshots[cl.snap.messageNum & CL_SNAPSHOT_MASK] = cl.snap;
 
 	if (cl_shownet->integer == 3) {
 		Com_Printf( "   snapshot:%i  delta:%i  ping:%i\n", cl.snap.messageNum,
@@ -847,6 +847,9 @@ void CL_ParseCommandString( msg_t *msg ) {
 
 	index = seq & (MAX_RELIABLE_COMMANDS-1);
 	Q_strncpyz( clc.serverCommands[ index ], s, sizeof( clc.serverCommands[ index ] ) );
+	index = seq & CL_SERVER_COMMAND_MASK;
+	Q_strncpyz( clc.serverCommandHistory[ index ], s, sizeof( clc.serverCommandHistory[ index ] ) );
+	clc.serverCommandHistorySequence[ index ] = seq;
 }
 
 

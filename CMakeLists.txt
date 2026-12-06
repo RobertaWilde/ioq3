@@ -18,6 +18,7 @@ option(BUILD_RENDERER_GL2 "Build GL2 renderer" ON)
 option(BUILD_GAME_LIBRARIES "Build game module libraries" ON)
 option(BUILD_GAME_QVMS "Build game module qvms" ON)
 option(BUILD_STANDALONE "Build binaries for standalone games" OFF)
+option(BUILD_TESTS "Build unit and performance tests" OFF)
 
 option(USE_RENDERER_DLOPEN "Dynamically load the renderer(s)" ON)
 option(USE_OPENAL "OpenAL audio" ON)
@@ -105,3 +106,7 @@ include(missionpack)
 
 include(post_configure)
 include(installer)
+
+if(BUILD_TESTS)
+    add_subdirectory(tests)
+endif()

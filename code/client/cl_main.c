@@ -69,6 +69,8 @@ cvar_t	*cl_packetdup;
 cvar_t	*cl_timeNudge;
 cvar_t	*cl_showTimeDelta;
 cvar_t	*cl_freezeDemo;
+cvar_t	*cl_spectatorDelay;
+cvar_t	*cl_spectatorDelayStats;
 
 cvar_t	*cl_shownet;
 cvar_t	*cl_showSend;
@@ -3573,6 +3575,10 @@ void CL_Init( void ) {
 	cl_showSend = Cvar_Get ("cl_showSend", "0", CVAR_TEMP );
 	cl_showTimeDelta = Cvar_Get ("cl_showTimeDelta", "0", CVAR_TEMP );
 	cl_freezeDemo = Cvar_Get ("cl_freezeDemo", "0", CVAR_TEMP );
+	cl_spectatorDelay = Cvar_Get( "cl_spectatorDelay", "2000", CVAR_ARCHIVE );
+	Cvar_CheckRange( cl_spectatorDelay, 0.0f, SPECTATOR_DELAY_MAX_MS, qtrue );
+	cl_spectatorDelayStats = Cvar_Get( "cl_spectatorDelayStats", "0", CVAR_TEMP );
+	Cvar_CheckRange( cl_spectatorDelayStats, 0.0f, 1.0f, qtrue );
 	rcon_client_password = Cvar_Get ("rconPassword", "", CVAR_TEMP );
 	cl_activeAction = Cvar_Get( "activeAction", "", CVAR_TEMP );
 
@@ -3741,6 +3747,8 @@ void CL_Init( void ) {
 	Cmd_AddCommand ("model", CL_SetModel_f );
 	Cmd_AddCommand ("video", CL_Video_f );
 	Cmd_AddCommand ("stopvideo", CL_StopVideo_f );
+	Cmd_AddCommand ("spectatordelay", CL_SpectatorDelay_f );
+	Cmd_AddCommand ("spectatordelaystats", CL_SpectatorDelayStats_f );
 	if( !com_dedicated->integer ) {
 		Cmd_AddCommand ("sayto", CL_Sayto_f );
 		Cmd_SetCommandCompletionFunc( "sayto", CL_CompletePlayerName );
