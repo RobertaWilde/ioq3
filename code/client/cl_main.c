@@ -78,6 +78,9 @@ cvar_t	*cl_autoRecordDemo;
 cvar_t	*cl_aviFrameRate;
 cvar_t	*cl_aviMotionJpeg;
 cvar_t	*cl_forceavidemo;
+cvar_t	*cl_demoChunked;
+cvar_t	*cl_demoChunkKb;
+cvar_t	*cl_demoChunkLevel;
 
 cvar_t	*cl_freelook;
 cvar_t	*cl_sensitivity;
@@ -608,6 +611,207 @@ CLIENT SIDE DEMO RECORDING
 
 /*
 ====================
+CL_DemoChunkIo*
+
+dchunk_io_t adapter over the engine filesystem.  Demo files are real
+files under the home data tree (never pk3/zip entries), so FS_Seek
+maps directly onto fseek.
+====================
+*/
+static int CL_DemoChunkIoRead( void *ctx, void *buf, size_t len ) {
+	fileHandle_t f = (fileHandle_t)(uintptr_t)ctx;
+	return FS_Read( buf, (int)len, f );
+}
+
+static int CL_DemoChunkIoWrite( void *ctx, const void *buf, size_t len ) {
+	fileHandle_t f = (fileHandle_t)(uintptr_t)ctx;
+	return FS_Write( buf, (int)len, f );
+}
+
+static long CL_DemoChunkIoSeek( void *ctx, long offset, int origin ) {
+	fileHandle_t f = (fileHandle_t)(uintptr_t)ctx;
+	int fsOrigin;
+
+	switch ( origin ) {
+	case DCHUNK_SEEK_CUR:	fsOrigin = FS_SEEK_CUR; break;
+	case DCHUNK_SEEK_END:	fsOrigin = FS_SEEK_END; break;
+	case DCHUNK_SEEK_SET:
+	default:				fsOrigin = FS_SEEK_SET; break;
+	}
+	if ( FS_Seek( f, offset, fsOrigin ) != 0 )
+		return -1;
+	return FS_FTell( f );
+}
+
+static long CL_DemoChunkIoTell( void *ctx ) {
+	fileHandle_t f = (fileHandle_t)(uintptr_t)ctx;
+	return FS_FTell( f );
+}
+
+static void CL_DemoChunkInitIo( dchunk_io_t *io, fileHandle_t f ) {
+	Com_Memset( io, 0, sizeof( *io ) );
+	io->ctx = (void *)(uintptr_t)f;
+	io->read = CL_DemoChunkIoRead;
+	io->write = CL_DemoChunkIoWrite;
+	io->seek = CL_DemoChunkIoSeek;
+	io->tell = CL_DemoChunkIoTell;
+}
+
+static qboolean CL_DemoChunkEnabled( void ) {
+	return ( qboolean )( cl_demoChunked && cl_demoChunked->integer );
+}
+
+/*
+====================
+CL_DemoWriteFramedRecord
+
+Append one legacy-framed record ([seq][len][payload]) to either the
+chunk container or the plain legacy demo stream.
+====================
+*/
+static void CL_DemoWriteFramedRecord( int sequence, const void *data, int len ) {
+	if ( clc.demoWriter ) {
+		if ( DChunk_WriteRecord( clc.demoWriter, (uint32_t)sequence,
+		                        data, (uint32_t)len ) != DCHUNK_OK ) {
+			Com_Printf( S_COLOR_YELLOW "WARNING: chunked demo write failed: %s\n",
+			            clc.demoWriter->errMsg );
+		}
+		return;
+	}
+	{
+		int	swlen;
+
+		swlen = LittleLong( sequence );
+		FS_Write( &swlen, 4, clc.demofile );
+		swlen = LittleLong( len );
+		FS_Write( &swlen, 4, clc.demofile );
+		FS_Write( data, len, clc.demofile );
+	}
+}
+
+/*
+====================
+CL_DemoWriteTerminator
+
+Write the legacy end-of-demo marker (two -1 int32s).  For chunked
+recordings this also finalizes the trailing index and trailer.
+====================
+*/
+static void CL_DemoWriteTerminator( void ) {
+	if ( clc.demoWriter ) {
+		static const byte terminator[8] = {
+			255,255,255,255,255,255,255,255
+		};
+
+		DChunk_WriteRaw( clc.demoWriter, terminator, sizeof( terminator ) );
+		if ( DChunk_Finish( clc.demoWriter ) != DCHUNK_OK ) {
+			Com_Printf( S_COLOR_YELLOW
+			            "WARNING: could not finalize chunked demo: %s\n",
+			            clc.demoWriter->errMsg );
+		}
+		DChunk_WriterFree( clc.demoWriter );
+		Z_Free( clc.demoWriter );
+		clc.demoWriter = NULL;
+		return;
+	}
+	{
+		int	len = -1;
+		FS_Write( &len, 4, clc.demofile );
+		FS_Write( &len, 4, clc.demofile );
+	}
+}
+
+/*
+====================
+CL_DemoAttachReader
+
+After a demo file is opened, peek its magic.  DCHUNK files get a
+chunk reader with the trailing index; everything else is rewound and
+played through the original flat-stream path.
+====================
+*/
+static void CL_DemoAttachReader( void ) {
+	char			magic[4];
+	int				r;
+	dchunk_io_t		io;
+	dchunk_reader_t	*reader;
+
+	clc.demoReader = NULL;
+	if ( !clc.demofile ) {
+		return;
+	}
+
+	r = FS_Read( magic, 4, clc.demofile );
+	FS_Seek( clc.demofile, 0, FS_SEEK_SET );
+	if ( r != 4 || !DChunk_IsMagic( magic ) ) {
+		return;		// plain legacy demo
+	}
+
+	reader = (dchunk_reader_t *)Z_Malloc( sizeof( *reader ) );
+	Com_Memset( reader, 0, sizeof( *reader ) );
+	CL_DemoChunkInitIo( &io, clc.demofile );
+	if ( DChunk_ReaderOpen( reader, &io ) != DCHUNK_OK ) {
+		Com_Printf( S_COLOR_RED "Could not read chunked demo %s: %s\n",
+		            clc.demoName, DChunk_ReaderErrorString( reader ) );
+		DChunk_ReaderClose( reader );
+		Z_Free( reader );
+		Com_Error( ERR_DROP, "Could not read chunked demo %s", clc.demoName );
+		return;
+	}
+	clc.demoReader = reader;
+
+	if ( reader->index.flags & DCHUNK_READER_RECOVERED ) {
+		Com_Printf( "Chunked demo index unavailable; recovered %u chunk%s%s\n",
+		            reader->index.count,
+		            reader->index.count == 1 ? "" : "s",
+		            ( reader->index.flags & DCHUNK_READER_LAST_INCOMPLETE )
+		                ? " (last chunk incomplete)" : "" );
+	}
+}
+
+static void CL_DemoDetachReader( void ) {
+	if ( clc.demoReader ) {
+		DChunk_ReaderClose( clc.demoReader );
+		Z_Free( clc.demoReader );
+		clc.demoReader = NULL;
+	}
+}
+
+/*
+====================
+CL_DemoChunkInfo_f
+
+Reports the parsed chunk index for the demo currently playing.
+====================
+*/
+void CL_DemoChunkInfo_f( void ) {
+	dchunk_reader_t	*reader = clc.demoReader;
+
+	if ( !clc.demoplaying || !reader ) {
+		Com_Printf( "No chunked demo playing.\n" );
+		return;
+	}
+	Com_Printf( "Chunked demo: %u chunks, index stride %u, flags 0x%x\n",
+	            reader->index.count, reader->index.entrySize,
+	            reader->index.flags );
+	Com_Printf( "format v%u protocol %u chunk target %u bytes, compression %u level %u\n",
+	            reader->info.formatVersion, reader->info.protocol,
+	            reader->info.targetChunkBytes, reader->info.compMethod,
+	            reader->info.compLevel );
+	if ( reader->index.count ) {
+		const dchunk_index_entry_t *first = &reader->index.entries[0];
+		const dchunk_index_entry_t *last =
+			&reader->index.entries[reader->index.count - 1];
+		Com_Printf( "frame range: %u .. %u\n", first->startFrame,
+		            last->startFrame );
+	}
+	Com_Printf( "random seeks served: %llu, chunks decompressed: %llu\n",
+	            (unsigned long long)reader->statSeeks,
+	            (unsigned long long)reader->statChunksLoaded );
+}
+
+/*
+====================
 CL_WriteDemoMessage
 
 Dumps the current net message, prefixed by the length
@@ -615,17 +819,13 @@ Dumps the current net message, prefixed by the length
 */
 
 void CL_WriteDemoMessage ( msg_t *msg, int headerBytes ) {
-	int		len, swlen;
-
-	// write the packet sequence
-	len = clc.serverMessageSequence;
-	swlen = LittleLong( len );
-	FS_Write (&swlen, 4, clc.demofile);
 	// skip the packet sequencing information
-	len = msg->cursize - headerBytes;
-	swlen = LittleLong(len);
-	FS_Write (&swlen, 4, clc.demofile);
-	FS_Write ( msg->data + headerBytes, len, clc.demofile );
+	int		len = msg->cursize - headerBytes;
+
+	// The sequence is the server message sequence; the chunk layer uses
+	// it as the per-chunk start-frame tag.
+	CL_DemoWriteFramedRecord( clc.serverMessageSequence,
+	                          msg->data + headerBytes, len );
 }
 
 
@@ -637,17 +837,13 @@ stop recording a demo
 ====================
 */
 void CL_StopRecord_f( void ) {
-	int		len;
-
 	if ( !clc.demorecording ) {
 		Com_Printf ("Not recording a demo.\n");
 		return;
 	}
 
 	// finish up
-	len = -1;
-	FS_Write (&len, 4, clc.demofile);
-	FS_Write (&len, 4, clc.demofile);
+	CL_DemoWriteTerminator();
 	FS_FCloseFile (clc.demofile);
 	clc.demofile = 0;
 	clc.demorecording = qfalse;
@@ -693,7 +889,6 @@ void CL_Record_f( void ) {
 	byte		bufData[MAX_MSGLEN];
 	msg_t	buf;
 	int			i;
-	int			len;
 	entityState_t	*ent;
 	entityState_t	nullstate;
 	char		*s;
@@ -759,6 +954,53 @@ void CL_Record_f( void ) {
 		Com_Printf ("ERROR: couldn't open.\n");
 		return;
 	}
+
+	// Set up the chunk-compressed container unless disabled by cvar.
+	clc.demoWriter = NULL;
+	if ( CL_DemoChunkEnabled() ) {
+		dchunk_io_t			io;
+		dchunk_writer_params_t	params;
+		int					kb = cl_demoChunkKb->integer;
+
+		if ( kb < 64 ) kb = 64;
+		if ( kb > 16384 ) kb = 16384;
+
+		CL_DemoChunkInitIo( &io, clc.demofile );
+		Com_Memset( &params, 0, sizeof( params ) );
+		params.targetChunkBytes = (uint32_t)kb * 1024u;
+		params.compMethod = DCHUNK_COMP_ZLIB;
+		params.compLevel = (uint16_t)( cl_demoChunkLevel->integer < 0 ? 0
+		                             : cl_demoChunkLevel->integer > 9 ? 9
+		                             : cl_demoChunkLevel->integer );
+#ifdef LEGACY_PROTOCOL
+		params.protocol = (uint32_t)( clc.compat ? com_legacyprotocol->integer
+		                                         : com_protocol->integer );
+#else
+		params.protocol = (uint32_t)com_protocol->integer;
+#endif
+		params.generator = "ioq3-dchunk";
+		params.game = Cvar_VariableString( "fs_game" );
+
+		clc.demoWriter = (dchunk_writer_t *)Z_Malloc( sizeof( *clc.demoWriter ) );
+		Com_Memset( clc.demoWriter, 0, sizeof( *clc.demoWriter ) );
+		if ( DChunk_WriterInit( clc.demoWriter, &io, &params ) != DCHUNK_OK ) {
+			Com_Printf( S_COLOR_YELLOW
+			            "WARNING: chunked demo init failed (%s); "
+			            "recording legacy format instead\n",
+			            clc.demoWriter->errMsg );
+			DChunk_WriterFree( clc.demoWriter );
+			Z_Free( clc.demoWriter );
+			clc.demoWriter = NULL;
+			// The failed init may have left a partial header; reopen clean.
+			FS_FCloseFile( clc.demofile );
+			clc.demofile = FS_FOpenFileWrite_HomeData( name );
+			if ( !clc.demofile ) {
+				Com_Printf( "ERROR: couldn't reopen demo file.\n" );
+				return;
+			}
+		}
+	}
+
 	clc.demorecording = qtrue;
 	if (Cvar_VariableValue("ui_recordSPDemo")) {
 	  clc.spDemoRecording = qtrue;
@@ -816,12 +1058,8 @@ void CL_Record_f( void ) {
 	MSG_WriteByte( &buf, svc_EOF );
 
 	// write it to the demo file
-	len = LittleLong( clc.serverMessageSequence - 1 );
-	FS_Write (&len, 4, clc.demofile);
-
-	len = LittleLong (buf.cursize);
-	FS_Write (&len, 4, clc.demofile);
-	FS_Write (buf.data, buf.cursize, clc.demofile);
+	CL_DemoWriteFramedRecord( clc.serverMessageSequence - 1,
+	                          buf.data, buf.cursize );
 
 	// the rest of the demo file will be copied from net messages
 }
@@ -944,6 +1182,50 @@ void CL_ReadDemoMessage( void ) {
 
 	if ( !clc.demofile ) {
 		CL_DemoCompleted ();
+		return;
+	}
+
+	if ( clc.demoReader ) {
+		dchunk_reader_t	*reader = clc.demoReader;
+
+		// get the sequence number from the decompressed chunk stream
+		r = DChunk_Read( reader, &s, 4 );
+		if ( r != 4 ) {
+			if ( DChunk_GetError( reader ) != DCHUNK_OK ) {
+				Com_Printf( S_COLOR_YELLOW "Demo chunk error: %s\n",
+				            DChunk_ReaderErrorString( reader ) );
+			}
+			CL_DemoCompleted ();
+			return;
+		}
+		clc.serverMessageSequence = LittleLong( s );
+
+		MSG_Init( &buf, bufData, sizeof( bufData ) );
+
+		r = DChunk_Read( reader, &buf.cursize, 4 );
+		if ( r != 4 ) {
+			CL_DemoCompleted ();
+			return;
+		}
+		buf.cursize = LittleLong( buf.cursize );
+		if ( buf.cursize == -1 ) {
+			CL_DemoCompleted ();
+			return;
+		}
+		if ( buf.cursize > buf.maxsize ) {
+			Com_Error (ERR_DROP, "CL_ReadDemoMessage: demoMsglen > MAX_MSGLEN");
+		}
+		r = DChunk_Read( reader, buf.data, buf.cursize );
+		if ( r != buf.cursize ) {
+			Com_Printf( "Demo file was truncated or a chunk is unreadable: %s\n",
+			            DChunk_ReaderErrorString( reader ) );
+			CL_DemoCompleted ();
+			return;
+		}
+
+		clc.lastPacketTime = cls.realtime;
+		buf.readcount = 0;
+		CL_ParseServerMessage( &buf );
 		return;
 	}
 
@@ -1137,6 +1419,10 @@ void CL_PlayDemo_f( void ) {
 		return;
 	}
 	Q_strncpyz( clc.demoName, arg, sizeof( clc.demoName ) );
+
+	// Detect the chunked container by magic and attach its index reader;
+	// plain legacy demos stay on the original FS_Read path.
+	CL_DemoAttachReader();
 
 	Con_Close();
 
@@ -1423,6 +1709,13 @@ void CL_Disconnect( qboolean showMainMenu ) {
 	}
 	Cmd_RemoveCommand ("voip");
 #endif
+
+	CL_DemoDetachReader();
+	if ( clc.demoWriter ) {
+		DChunk_WriterFree( clc.demoWriter );
+		Z_Free( clc.demoWriter );
+		clc.demoWriter = NULL;
+	}
 
 	if ( clc.demofile ) {
 		FS_FCloseFile( clc.demofile );
@@ -3579,6 +3872,9 @@ void CL_Init( void ) {
 	cl_timedemo = Cvar_Get ("timedemo", "0", 0);
 	cl_timedemoLog = Cvar_Get ("cl_timedemoLog", "", CVAR_ARCHIVE);
 	cl_autoRecordDemo = Cvar_Get ("cl_autoRecordDemo", "0", CVAR_ARCHIVE);
+	cl_demoChunked = Cvar_Get ("cl_demoChunked", "1", CVAR_ARCHIVE);
+	cl_demoChunkKb = Cvar_Get ("cl_demoChunkKb", "1024", CVAR_ARCHIVE);
+	cl_demoChunkLevel = Cvar_Get ("cl_demoChunkLevel", "6", CVAR_ARCHIVE);
 	cl_aviFrameRate = Cvar_Get ("cl_aviFrameRate", "25", CVAR_ARCHIVE);
 	cl_aviMotionJpeg = Cvar_Get ("cl_aviMotionJpeg", "1", CVAR_ARCHIVE);
 	cl_forceavidemo = Cvar_Get ("cl_forceavidemo", "0", 0);
@@ -3725,6 +4021,7 @@ void CL_Init( void ) {
 	Cmd_AddCommand ("record", CL_Record_f);
 	Cmd_AddCommand ("demo", CL_PlayDemo_f);
 	Cmd_SetCommandCompletionFunc( "demo", CL_CompleteDemoName );
+	Cmd_AddCommand ("demo_chunkinfo", CL_DemoChunkInfo_f);
 	Cmd_AddCommand ("cinematic", CL_PlayCinematic_f);
 	Cmd_AddCommand ("stoprecord", CL_StopRecord_f);
 	Cmd_AddCommand ("connect", CL_Connect_f);
@@ -3803,6 +4100,7 @@ void CL_Shutdown(char *finalmsg, qboolean disconnect, qboolean quit)
 	Cmd_RemoveCommand ("disconnect");
 	Cmd_RemoveCommand ("record");
 	Cmd_RemoveCommand ("demo");
+	Cmd_RemoveCommand ("demo_chunkinfo");
 	Cmd_RemoveCommand ("cinematic");
 	Cmd_RemoveCommand ("stoprecord");
 	Cmd_RemoveCommand ("connect");

@@ -23,6 +23,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "../qcommon/q_shared.h"
 #include "../qcommon/qcommon.h"
+#include "../qcommon/demo_chunk.h"
 #include "../renderercommon/tr_public.h"
 #include "../ui/ui_public.h"
 #include "keys.h"
@@ -220,6 +221,8 @@ typedef struct {
 	qboolean	demowaiting;	// don't record until a non-delta message is received
 	qboolean	firstDemoFrameSkipped;
 	fileHandle_t	demofile;
+	dchunk_reader_t	*demoReader;	// chunked DCHUNK playback stream, NULL = legacy
+	dchunk_writer_t	*demoWriter;	// chunked DCHUNK recording stream, NULL = legacy
 
 	int			timeDemoFrames;		// counter of rendered frames
 	int			timeDemoStart;		// cls.realtime before first frame
@@ -408,6 +411,9 @@ extern	cvar_t	*j_side_axis;
 extern	cvar_t	*j_up_axis;
 
 extern	cvar_t	*cl_timedemo;
+extern	cvar_t	*cl_demoChunked;	// record demos with chunk compression/index
+extern	cvar_t	*cl_demoChunkKb;	// target raw chunk size in KiB
+extern	cvar_t	*cl_demoChunkLevel;	// zlib level 0..9
 extern	cvar_t	*cl_aviFrameRate;
 extern	cvar_t	*cl_aviMotionJpeg;
 
