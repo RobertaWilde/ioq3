@@ -796,14 +796,316 @@ dflags		these flags are used to control how T_Damage works
 	DAMAGE_NO_ARMOR			armor does not protect from this damage
 	DAMAGE_NO_KNOCKBACK		do not affect velocity, just view angles
 	DAMAGE_NO_PROTECTION	kills godmode, armor, everything
+
+The final health/armor/death application is queued and settled at the end
+of the current tick by G_SettleDamage().
 ============
 */
+
+static int DamageSettlementCompare( const void *a, const void *b ) {
+	const damageSettlement_t *da = (const damageSettlement_t *)a;
+	const damageSettlement_t *db = (const damageSettlement_t *)b;
+
+	if ( da->order.sequence != db->order.sequence ) {
+		return da->order.sequence < db->order.sequence ? -1 : 1;
+	}
+	if ( da->order.attacker != db->order.attacker ) {
+		return da->order.attacker < db->order.attacker ? -1 : 1;
+	}
+	if ( da->item != db->item ) {
+		return da->item < db->item ? -1 : 1;
+	}
+	return 0;
+}
+
+static gentity_t *DamageSettlementEntity( int number, int serial, qboolean *valid ) {
+	gentity_t *ent;
+
+	if ( number == ENTITYNUM_WORLD ) {
+		*valid = qtrue;
+		return &g_entities[ENTITYNUM_WORLD];
+	}
+	if ( number < 0 || number >= level.num_entities ) {
+		*valid = qfalse;
+		return NULL;
+	}
+
+	ent = &g_entities[number];
+	*valid = ent->inuse && ent->spawnSerial == serial;
+	return *valid ? ent : NULL;
+}
+
+static int DamageSettlementEntityNumber( gentity_t *ent ) {
+	if ( ent == &g_entities[ENTITYNUM_WORLD] ) {
+		return ENTITYNUM_WORLD;
+	}
+	return ent->s.number;
+}
+
+static void G_QueueDamage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker,
+						   vec3_t dir, int damage, int knockback, int dflags, int mod ) {
+	damageSettlement_t *entry;
+
+	if ( level.damageSettlementCount >= MAX_DAMAGE_SETTLEMENTS ) {
+		G_Printf( "damage settlement queue full at tick %i\n", level.framenum );
+		return;
+	}
+
+	entry = &level.damageSettlements[level.damageSettlementCount];
+	memset( entry, 0, sizeof( *entry ) );
+
+	entry->tick = level.framenum;
+	entry->item = level.damageSettlementCount;
+	entry->order.sequence = ++level.damageSettlementSequence;
+	entry->order.attacker = DamageSettlementEntityNumber( attacker );
+
+	entry->target = DamageSettlementEntityNumber( targ );
+	entry->targetSerial = targ->spawnSerial;
+	entry->attacker = DamageSettlementEntityNumber( attacker );
+	entry->attackerSerial = attacker->spawnSerial;
+	entry->inflictor = DamageSettlementEntityNumber( inflictor );
+	entry->inflictorSerial = inflictor->spawnSerial;
+
+	entry->damage = damage;
+	entry->knockback = knockback;
+	entry->dflags = dflags;
+	entry->mod = mod;
+	entry->hasDir = dir ? qtrue : qfalse;
+	if ( dir ) {
+		VectorCopy( dir, entry->dir );
+	}
+	entry->result = DAMAGE_SETTLEMENT_PENDING;
+
+	level.damageSettlementCount++;
+}
+
+/*
+============
+G_DamageSettlementBegin
+
+Starts a new settlement table for this tick.  Any item left over from a
+previous tick is settled first instead of being silently dropped.
+============
+*/
+void G_DamageSettlementBegin( void ) {
+	if ( level.damageSettlementCount > level.damageSettlementSettled ) {
+		G_SettleDamage();
+	}
+
+	level.damageSettlementTick = level.framenum;
+	level.damageSettlementCount = 0;
+	level.damageSettlementSettled = 0;
+	level.damageSettlementSequence = 0;
+	memset( level.damageDeathMarked, 0, sizeof( level.damageDeathMarked ) );
+}
+
+/*
+============
+G_SettleDamage
+
+Applies queued damage once per tick.  Entries are ordered by their
+(sequence, attacker) key.  Targets are re-resolved by entity number and
+spawn serial so a freed or recycled entity can never receive stale damage.
+============
+*/
+void G_SettleDamage( void ) {
+	static qboolean settling = qfalse;
+	int			start, end, i;
+
+	if ( settling ) {
+		return;
+	}
+	settling = qtrue;
+
+	while ( level.damageSettlementSettled < level.damageSettlementCount ) {
+		start = level.damageSettlementSettled;
+		end = level.damageSettlementCount;
+
+		if ( end - start > 1 ) {
+			qsort( &level.damageSettlements[start], end - start,
+				sizeof( level.damageSettlements[0] ), DamageSettlementCompare );
+		}
+
+		for ( i = start; i < end; i++ ) {
+			damageSettlement_t	*entry;
+			gentity_t			*targ;
+			gentity_t			*attacker;
+			gentity_t			*inflictor;
+			gclient_t			*client;
+			int					take;
+			int					asave;
+			qboolean			valid;
+
+			level.damageSettlementSettled = i + 1;
+			entry = &level.damageSettlements[i];
+
+			if ( entry->result != DAMAGE_SETTLEMENT_PENDING ) {
+				continue;
+			}
+
+			targ = DamageSettlementEntity( entry->target, entry->targetSerial, &valid );
+			if ( !valid ) {
+				entry->result = DAMAGE_SETTLEMENT_TARGET_GONE;
+				entry->aliveBefore = qfalse;
+				entry->aliveAfter = qfalse;
+				continue;
+			}
+
+			attacker = DamageSettlementEntity( entry->attacker, entry->attackerSerial, &valid );
+			if ( !valid ) {
+				attacker = &g_entities[ENTITYNUM_WORLD];
+			}
+
+			inflictor = DamageSettlementEntity( entry->inflictor, entry->inflictorSerial, &valid );
+			if ( !valid ) {
+				inflictor = &g_entities[ENTITYNUM_WORLD];
+			}
+
+			entry->healthBefore = targ->health;
+			entry->armorBefore = targ->client ? targ->client->ps.stats[STAT_ARMOR] : 0;
+			entry->aliveBefore = targ->health > 0 ? qtrue : qfalse;
+			entry->healthAfter = entry->healthBefore;
+			entry->armorAfter = entry->armorBefore;
+			entry->aliveAfter = entry->aliveBefore;
+
+			if ( entry->target >= 0 && entry->target < MAX_GENTITIES
+				&& level.damageDeathMarked[entry->target] ) {
+				entry->result = DAMAGE_SETTLEMENT_ALREADY_DEAD;
+				entry->aliveAfter = qfalse;
+				continue;
+			}
+
+			if ( !targ->takedamage || ( targ->client && targ->client->noclip ) ) {
+				entry->result = DAMAGE_SETTLEMENT_NOT_DAMAGEABLE;
+				continue;
+			}
+
+			client = targ->client;
+
+			// add to the attacker's hit counter (if the target isn't a general entity like a prox mine)
+			if ( attacker->client && client
+					&& targ != attacker && entry->healthBefore > 0
+					&& targ->s.eType != ET_MISSILE
+					&& targ->s.eType != ET_GENERAL) {
+				if ( OnSameTeam( targ, attacker ) ) {
+					attacker->client->ps.persistant[PERS_HITS]--;
+				} else {
+					attacker->client->ps.persistant[PERS_HITS]++;
+				}
+				attacker->client->ps.persistant[PERS_ATTACKEE_ARMOR] =
+					(entry->healthBefore<<8)|entry->armorBefore;
+			}
+
+			// save some from armor
+			asave = CheckArmor( targ, entry->damage, entry->dflags );
+			take = entry->damage - asave;
+			if ( take < 0 ) {
+				take = 0;
+			}
+			entry->applied = take;
+			entry->armorAfter = client ? client->ps.stats[STAT_ARMOR] : entry->armorBefore;
+
+			if ( g_debugDamage.integer ) {
+				G_Printf( "%i: client:%i health:%i damage:%i armor:%i\n", level.time, targ->s.number,
+					targ->health, take, asave );
+			}
+
+			// add to the damage inflicted on a player this frame
+			if ( client ) {
+				client->ps.persistant[PERS_ATTACKER] = DamageSettlementEntityNumber( attacker );
+				client->damage_armor += asave;
+				client->damage_blood += take;
+				client->damage_knockback += entry->knockback;
+				if ( entry->hasDir ) {
+					VectorCopy( entry->dir, client->damage_from );
+					client->damage_fromWorld = qfalse;
+				} else {
+					VectorCopy( targ->r.currentOrigin, client->damage_from );
+					client->damage_fromWorld = qtrue;
+				}
+			}
+
+			// See if it's the player hurting the enemy flag carrier
+#ifdef MISSIONPACK
+			if( g_gametype.integer == GT_CTF || g_gametype.integer == GT_1FCTF ) {
+#else
+			if( g_gametype.integer == GT_CTF) {
+#endif
+				Team_CheckHurtCarrier(targ, attacker);
+			}
+
+			if ( client ) {
+				client->lasthurt_client = DamageSettlementEntityNumber( attacker );
+				client->lasthurt_mod = entry->mod;
+			}
+
+			// do the damage
+			if ( take ) {
+				targ->health = entry->healthBefore - take;
+				entry->healthAfter = targ->health;
+				if ( client ) {
+					client->ps.stats[STAT_HEALTH] = targ->health;
+				}
+
+				if ( targ->health <= 0 ) {
+					if ( !entry->aliveBefore ) {
+						entry->result = DAMAGE_SETTLEMENT_APPLIED;
+					} else {
+						entry->result = DAMAGE_SETTLEMENT_KILLED;
+					}
+
+					if ( entry->target >= 0 && entry->target < MAX_GENTITIES
+						&& !level.damageDeathMarked[entry->target] ) {
+						level.damageDeathMarked[entry->target] = 1;
+						entry->died = qtrue;
+
+						if ( client ) {
+							targ->flags |= FL_NO_KNOCKBACK;
+						}
+						if ( targ->health < -999 ) {
+							targ->health = -999;
+						}
+
+						targ->enemy = attacker;
+						if ( targ->die ) {
+							targ->die( targ, inflictor, attacker, take, entry->mod );
+						}
+
+						// A death callback is allowed to free or recycle the slot.
+						if ( DamageSettlementEntity( entry->target, entry->targetSerial, &valid ) ) {
+							entry->healthAfter = targ->health;
+							entry->aliveAfter = ( targ->health > 0 && !entry->died ) ? qtrue : qfalse;
+						} else {
+							entry->aliveAfter = qfalse;
+						}
+					}
+				} else {
+					entry->result = DAMAGE_SETTLEMENT_APPLIED;
+					if ( targ->pain ) {
+						targ->pain( targ, attacker, take );
+					}
+				}
+
+				if ( DamageSettlementEntity( entry->target, entry->targetSerial, &valid ) ) {
+					entry->healthAfter = targ->health;
+					entry->aliveAfter = ( targ->health > 0 && !entry->died ) ? qtrue : qfalse;
+				} else {
+					entry->aliveAfter = qfalse;
+				}
+			} else {
+				entry->result = DAMAGE_SETTLEMENT_ABSORBED;
+				entry->healthAfter = targ->health;
+				entry->aliveAfter = targ->health > 0 ? qtrue : qfalse;
+			}
+		}
+	}
+
+	settling = qfalse;
+}
 
 void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker,
 			   vec3_t dir, vec3_t point, int damage, int dflags, int mod ) {
 	gclient_t	*client;
-	int			take;
-	int			asave;
 	int			knockback;
 	int			max;
 #ifdef MISSIONPACK
@@ -953,19 +1255,6 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker,
 		damage *= 0.5;
 	}
 
-	// add to the attacker's hit counter (if the target isn't a general entity like a prox mine)
-	if ( attacker->client && client
-			&& targ != attacker && targ->health > 0
-			&& targ->s.eType != ET_MISSILE
-			&& targ->s.eType != ET_GENERAL) {
-		if ( OnSameTeam( targ, attacker ) ) {
-			attacker->client->ps.persistant[PERS_HITS]--;
-		} else {
-			attacker->client->ps.persistant[PERS_HITS]++;
-		}
-		attacker->client->ps.persistant[PERS_ATTACKEE_ARMOR] = (targ->health<<8)|(client->ps.stats[STAT_ARMOR]);
-	}
-
 	// always give half damage if hurting self
 	// calculated after knockback, so rocket jumping works
 	if ( targ == attacker) {
@@ -975,75 +1264,8 @@ void G_Damage( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker,
 	if ( damage < 1 ) {
 		damage = 1;
 	}
-	take = damage;
 
-	// save some from armor
-	asave = CheckArmor (targ, take, dflags);
-	take -= asave;
-
-	if ( g_debugDamage.integer ) {
-		G_Printf( "%i: client:%i health:%i damage:%i armor:%i\n", level.time, targ->s.number,
-			targ->health, take, asave );
-	}
-
-	// add to the damage inflicted on a player this frame
-	// the total will be turned into screen blends and view angle kicks
-	// at the end of the frame
-	if ( client ) {
-		if ( attacker ) {
-			client->ps.persistant[PERS_ATTACKER] = attacker->s.number;
-		} else {
-			client->ps.persistant[PERS_ATTACKER] = ENTITYNUM_WORLD;
-		}
-		client->damage_armor += asave;
-		client->damage_blood += take;
-		client->damage_knockback += knockback;
-		if ( dir ) {
-			VectorCopy ( dir, client->damage_from );
-			client->damage_fromWorld = qfalse;
-		} else {
-			VectorCopy ( targ->r.currentOrigin, client->damage_from );
-			client->damage_fromWorld = qtrue;
-		}
-	}
-
-	// See if it's the player hurting the emeny flag carrier
-#ifdef MISSIONPACK
-	if( g_gametype.integer == GT_CTF || g_gametype.integer == GT_1FCTF ) {
-#else	
-	if( g_gametype.integer == GT_CTF) {
-#endif
-		Team_CheckHurtCarrier(targ, attacker);
-	}
-
-	if (targ->client) {
-		// set the last client who damaged the target
-		targ->client->lasthurt_client = attacker->s.number;
-		targ->client->lasthurt_mod = mod;
-	}
-
-	// do the damage
-	if (take) {
-		targ->health = targ->health - take;
-		if ( targ->client ) {
-			targ->client->ps.stats[STAT_HEALTH] = targ->health;
-		}
-			
-		if ( targ->health <= 0 ) {
-			if ( client )
-				targ->flags |= FL_NO_KNOCKBACK;
-
-			if (targ->health < -999)
-				targ->health = -999;
-
-			targ->enemy = attacker;
-			targ->die (targ, inflictor, attacker, take, mod);
-			return;
-		} else if ( targ->pain ) {
-			targ->pain (targ, attacker, take);
-		}
-	}
-
+	G_QueueDamage( targ, inflictor, attacker, dir, damage, knockback, dflags, mod );
 }
 
 

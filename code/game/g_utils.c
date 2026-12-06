@@ -368,6 +368,7 @@ void G_InitGentity( gentity_t *e ) {
 	e->inuse = qtrue;
 	e->classname = "noclass";
 	e->s.number = e - g_entities;
+	e->spawnSerial = ++level.entitySpawnSerial;
 	e->r.ownerNum = ENTITYNUM_NONE;
 }
 

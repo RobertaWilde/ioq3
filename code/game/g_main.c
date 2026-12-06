@@ -1794,6 +1794,7 @@ void G_RunFrame( int levelTime ) {
 	level.framenum++;
 	level.previousTime = level.time;
 	level.time = levelTime;
+	G_DamageSettlementBegin();
 
 	// get any cvar changes
 	G_UpdateCvars();
@@ -1855,11 +1856,18 @@ void G_RunFrame( int levelTime ) {
 
 		if ( i < MAX_CLIENTS ) {
 			G_RunClient( ent );
+			if ( ent->inuse && ent->client && !level.intermissiontime
+				&& ent->client->sess.sessionTeam != TEAM_SPECTATOR ) {
+				P_WorldEffects( ent );
+			}
 			continue;
 		}
 
 		G_RunThink( ent );
 	}
+
+	// settle all damage generated during this tick in deterministic order
+	G_SettleDamage();
 
 	// perform final fixups on the players
 	ent = &g_entities[0];

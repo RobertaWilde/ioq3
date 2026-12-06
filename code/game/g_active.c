@@ -1157,9 +1157,6 @@ void ClientEndFrame( gentity_t *ent ) {
 		return;
 	}
 
-	// burn from lava, etc
-	P_WorldEffects (ent);
-
 	// apply all the damage taken this frame
 	P_DamageFeedback (ent);
 

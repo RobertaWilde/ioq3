@@ -90,6 +90,7 @@ struct gentity_s {
 	char		*model;
 	char		*model2;
 	int			freetime;			// level.time when the object was freed
+	int			spawnSerial;		// changes whenever this entity slot is reused
 	
 	int			eventTime;			// events will be cleared EVENT_VALID_MSEC after set
 	qboolean	freeAfterEvent;
@@ -212,6 +213,58 @@ typedef struct {
 	float		flagsince;
 	float		lastfraggedcarrier;
 } playerTeamState_t;
+
+//
+// Deterministic damage settlement.
+//
+#define MAX_DAMAGE_SETTLEMENTS	1024
+
+typedef enum {
+	DAMAGE_SETTLEMENT_PENDING,
+	DAMAGE_SETTLEMENT_APPLIED,
+	DAMAGE_SETTLEMENT_ABSORBED,
+	DAMAGE_SETTLEMENT_KILLED,
+	DAMAGE_SETTLEMENT_ALREADY_DEAD,
+	DAMAGE_SETTLEMENT_TARGET_GONE,
+	DAMAGE_SETTLEMENT_NOT_DAMAGEABLE,
+	DAMAGE_SETTLEMENT_DROPPED
+} damageSettlementResult_t;
+
+typedef struct {
+	int			sequence;
+	int			attacker;
+} damageOrderKey_t;
+
+typedef struct {
+	int			tick;
+	int			item;
+	damageOrderKey_t	order;
+
+	int			target;
+	int			targetSerial;
+	int			attacker;
+	int			attackerSerial;
+	int			inflictor;
+	int			inflictorSerial;
+
+	int			damage;
+	int			knockback;
+	int			dflags;
+	int			mod;
+	qboolean	hasDir;
+	vec3_t		dir;
+
+	int			healthBefore;
+	int			healthAfter;
+	int			armorBefore;
+	int			armorAfter;
+	int			applied;
+
+	qboolean	aliveBefore;
+	qboolean	aliveAfter;
+	qboolean	died;
+	damageSettlementResult_t	result;
+} damageSettlement_t;
 
 // client data that stays across multiple levels or tournament restarts
 // this is achieved by writing all the data to cvar strings at game shutdown
@@ -343,6 +396,15 @@ typedef struct {
 	int			framenum;
 	int			time;					// in msec
 	int			previousTime;			// so movers can back up when blocked
+	int			entitySpawnSerial;
+
+	// one table covers the current tick: tick, item, order key, result, alive state
+	int			damageSettlementTick;
+	int			damageSettlementCount;
+	int			damageSettlementSettled;
+	int			damageSettlementSequence;
+	damageSettlement_t	damageSettlements[MAX_DAMAGE_SETTLEMENTS];
+	byte		damageDeathMarked[MAX_GENTITIES];
 
 	int			startTime;				// level.time the map was started
 
@@ -490,6 +552,8 @@ const char *BuildShaderStateConfig( void );
 //
 qboolean CanDamage (gentity_t *targ, vec3_t origin);
 void G_Damage (gentity_t *targ, gentity_t *inflictor, gentity_t *attacker, vec3_t dir, vec3_t point, int damage, int dflags, int mod);
+void G_DamageSettlementBegin( void );
+void G_SettleDamage( void );
 qboolean G_RadiusDamage (vec3_t origin, gentity_t *attacker, float damage, float radius, gentity_t *ignore, int mod);
 int G_InvulnerabilityEffect( gentity_t *targ, vec3_t dir, vec3_t point, vec3_t impactpoint, vec3_t bouncedir );
 void body_die( gentity_t *self, gentity_t *inflictor, gentity_t *attacker, int damage, int meansOfDeath );
@@ -624,6 +688,7 @@ void ClientCommand( int clientNum );
 void ClientThink( int clientNum );
 void ClientEndFrame( gentity_t *ent );
 void G_RunClient( gentity_t *ent );
+void P_WorldEffects( gentity_t *ent );
 
 //
 // g_team.c
