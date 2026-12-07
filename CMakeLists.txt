@@ -18,6 +18,7 @@ option(BUILD_RENDERER_GL2 "Build GL2 renderer" ON)
 option(BUILD_GAME_LIBRARIES "Build game module libraries" ON)
 option(BUILD_GAME_QVMS "Build game module qvms" ON)
 option(BUILD_STANDALONE "Build binaries for standalone games" OFF)
+option(BUILD_ENTITY_DELTA_TESTS "Build entity delta unit tests" OFF)
 
 option(USE_RENDERER_DLOPEN "Dynamically load the renderer(s)" ON)
 option(USE_OPENAL "OpenAL audio" ON)
@@ -105,3 +106,17 @@ include(missionpack)
 
 include(post_configure)
 include(installer)
+
+if(BUILD_ENTITY_DELTA_TESTS)
+    enable_testing()
+    add_executable(entity_delta_test
+        ${SOURCE_DIR}/qcommon/tests/entity_delta_test.c
+        ${SOURCE_DIR}/qcommon/entity_delta.c
+        ${SOURCE_DIR}/qcommon/entity_delta_msg.c
+    )
+    target_include_directories(entity_delta_test PRIVATE
+        ${SOURCE_DIR}
+        ${SOURCE_DIR}/qcommon
+    )
+    add_test(NAME entity_delta_test COMMAND entity_delta_test)
+endif()

@@ -1,0 +1,17 @@
+{
+  "root": "/home/dev/feedback/uid72971",
+  "B": "/home/dev/feedback/uid72971",
+  "sha": "bda8fde2de9d2376750ba7f266b56f4e40deeaf9",
+  "wslDistro": "Ubuntu-26.04",
+  "source": {
+    "owner": "ioquake",
+    "repo": "ioq3",
+    "sha": "bda8fde2de9d2376750ba7f266b56f4e40deeaf9"
+  },
+  "fork": {
+    "owner": "RobertaWilde",
+    "repo": "ioq3",
+    "cloneUrl": "https://github.com/RobertaWilde/ioq3.git"
+  },
+  "at": "2026-12-07T18:54:09.868Z"
+}

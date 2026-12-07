@@ -61,6 +61,7 @@ Parses deltas from the given base and adds the resulting entity
 to the current frame
 ==================
 */
+#ifdef LEGACY_PROTOCOL
 void CL_DeltaEntity (msg_t *msg, clSnapshot_t *frame, int newnum, entityState_t *old, 
 					 qboolean unchanged) {
 	entityState_t	*state;
@@ -81,6 +82,7 @@ void CL_DeltaEntity (msg_t *msg, clSnapshot_t *frame, int newnum, entityState_t 
 	cl.parseEntitiesNum++;
 	frame->numEntities++;
 }
+#endif
 
 /*
 ==================
@@ -88,7 +90,8 @@ CL_ParsePacketEntities
 
 ==================
 */
-void CL_ParsePacketEntities( msg_t *msg, clSnapshot_t *oldframe, clSnapshot_t *newframe) {
+#ifdef LEGACY_PROTOCOL
+static void CL_ParsePacketEntitiesLegacy( msg_t *msg, clSnapshot_t *oldframe, clSnapshot_t *newframe) {
 	int			newnum;
 	entityState_t	*oldstate;
 	int			oldindex, oldnum;
@@ -188,6 +191,137 @@ void CL_ParsePacketEntities( msg_t *msg, clSnapshot_t *oldframe, clSnapshot_t *n
 			oldnum = oldstate->number;
 		}
 	}
+}
+#endif
+
+static entityDeltaChangeset_t	clPacketChangeset;
+
+static void CL_AppendParsedEntity( const entityState_t *state, clSnapshot_t *frame ) {
+	entityState_t *dest;
+
+	if ( frame->numEntities >= MAX_SNAPSHOT_ENTITIES ) {
+		Com_Error( ERR_DROP, "CL_ParsePacketEntities: too many entities" );
+	}
+
+	dest = &cl.parseEntities[cl.parseEntitiesNum & (MAX_PARSE_ENTITIES-1)];
+	*dest = *state;
+	cl.parseEntitiesNum++;
+	frame->numEntities++;
+}
+
+static void CL_AdvanceOldEntity( clSnapshot_t *oldframe, int *oldindex, int *oldnum,
+	entityState_t **oldstate ) {
+	(*oldindex)++;
+
+	if ( oldframe && *oldindex < oldframe->numEntities ) {
+		*oldstate = &cl.parseEntities[
+			(oldframe->parseEntitiesNum + *oldindex) & (MAX_PARSE_ENTITIES-1)];
+		*oldnum = (*oldstate)->number;
+	} else {
+		*oldstate = NULL;
+		*oldnum = 99999;
+	}
+}
+
+/*
+==================
+CL_ParsePacketEntitiesChangeset
+
+Applies an explicit field-level changeset to the previous frame. Updates and
+removals must refer to an entity present in the baseline frame; additions and
+the no-baseline path carry a complete entity state.
+==================
+*/
+static void CL_ParsePacketEntitiesChangeset( msg_t *msg, clSnapshot_t *oldframe, clSnapshot_t *newframe ) {
+	entityState_t	*oldstate;
+	entityState_t	state;
+	int				oldindex, oldnum;
+	int				recordIndex;
+	int				oldcount;
+
+	if ( !ED_ReadChangeset( msg, &clPacketChangeset ) ) {
+		Com_Error( ERR_DROP, "CL_ParsePacketEntities: invalid entity changeset" );
+	}
+
+	newframe->parseEntitiesNum = cl.parseEntitiesNum;
+	newframe->numEntities = 0;
+	recordIndex = 0;
+	oldindex = 0;
+
+	if ( oldframe ) {
+		oldcount = oldframe->numEntities;
+		if ( oldcount ) {
+			oldstate = &cl.parseEntities[
+				(oldframe->parseEntitiesNum + oldindex) & (MAX_PARSE_ENTITIES-1)];
+			oldnum = oldstate->number;
+		} else {
+			oldstate = NULL;
+			oldnum = 99999;
+		}
+	} else {
+		oldcount = 0;
+		oldstate = NULL;
+		oldnum = 99999;
+	}
+
+	while ( oldindex < oldcount || recordIndex < clPacketChangeset.numRecords ) {
+		const entityDeltaRecord_t *record = recordIndex < clPacketChangeset.numRecords ?
+			&clPacketChangeset.records[recordIndex] : NULL;
+		int newnum = record ? record->entityNumber : 99999;
+
+		if ( oldnum < newnum ) {
+			CL_AppendParsedEntity( oldstate, newframe );
+			CL_AdvanceOldEntity( oldframe, &oldindex, &oldnum, &oldstate );
+			continue;
+		}
+
+		if ( newnum < oldnum ) {
+			if ( record->op != ENTITY_DELTA_ADD ) {
+				Com_Error( ERR_DROP, "CL_ParsePacketEntities: delta without baseline" );
+			}
+
+			Com_Memset( &state, 0, sizeof( state ) );
+			if ( !ED_ApplyEntityChange( record, &state ) ) {
+				Com_Error( ERR_DROP, "CL_ParsePacketEntities: bad entity add" );
+			}
+			CL_AppendParsedEntity( &state, newframe );
+			recordIndex++;
+			continue;
+		}
+
+		if ( record->op == ENTITY_DELTA_REMOVE ) {
+			recordIndex++;
+			CL_AdvanceOldEntity( oldframe, &oldindex, &oldnum, &oldstate );
+			continue;
+		}
+
+		if ( record->op != ENTITY_DELTA_UPDATE ) {
+			Com_Error( ERR_DROP, "CL_ParsePacketEntities: add over baseline" );
+		}
+
+		state = *oldstate;
+		if ( !ED_ApplyEntityChange( record, &state ) ) {
+			Com_Error( ERR_DROP, "CL_ParsePacketEntities: bad entity update" );
+		}
+		CL_AppendParsedEntity( &state, newframe );
+		recordIndex++;
+		CL_AdvanceOldEntity( oldframe, &oldindex, &oldnum, &oldstate );
+	}
+}
+
+/*
+==================
+CL_ParsePacketEntities
+==================
+*/
+void CL_ParsePacketEntities( msg_t *msg, clSnapshot_t *oldframe, clSnapshot_t *newframe) {
+#ifdef LEGACY_PROTOCOL
+	if ( clc.compat ) {
+		CL_ParsePacketEntitiesLegacy( msg, oldframe, newframe );
+		return;
+	}
+#endif
+	CL_ParsePacketEntitiesChangeset( msg, oldframe, newframe );
 }
 
 

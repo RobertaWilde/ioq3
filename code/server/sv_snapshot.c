@@ -52,7 +52,8 @@ SV_EmitPacketEntities
 Writes a delta update of an entityState_t list to the message.
 =============
 */
-static void SV_EmitPacketEntities( clientSnapshot_t *from, clientSnapshot_t *to, msg_t *msg ) {
+#ifdef LEGACY_PROTOCOL
+static void SV_EmitPacketEntitiesLegacy( clientSnapshot_t *from, clientSnapshot_t *to, msg_t *msg ) {
 	entityState_t	*oldent, *newent;
 	int		oldindex, newindex;
 	int		oldnum, newnum;
@@ -110,6 +111,63 @@ static void SV_EmitPacketEntities( clientSnapshot_t *from, clientSnapshot_t *to,
 	}
 
 	MSG_WriteBits( msg, (MAX_GENTITIES-1), GENTITYNUM_BITS );	// end of packetentities
+}
+#endif
+
+/*
+=============
+SV_EmitPacketEntitiesChangeset
+
+Builds one field-level changeset for this frame from the previous client
+snapshot. An absent previous frame means the baseline was lost, so every
+current entity is emitted as a full entity add.
+=============
+*/
+static void SV_EmitPacketEntitiesChangeset( clientSnapshot_t *from, clientSnapshot_t *to, msg_t *msg ) {
+	static entityDeltaTable_t		deltaTable;
+	static entityDeltaChangeset_t	changeset;
+	int oldindex, newindex;
+
+	ED_TableClear( &deltaTable );
+
+	if ( from ) {
+		for ( oldindex = 0; oldindex < from->num_entities; oldindex++ ) {
+			entityState_t *oldent = &svs.snapshotEntities[
+				(from->first_entity + oldindex) % svs.numSnapshotEntities];
+
+			if ( !ED_TableSetBaselineEntity( &deltaTable, oldent ) ) {
+				Com_Error( ERR_DROP, "SV_EmitPacketEntities: bad baseline entity" );
+			}
+		}
+	}
+
+	for ( newindex = 0; newindex < to->num_entities; newindex++ ) {
+		entityState_t *newent = &svs.snapshotEntities[
+			(to->first_entity + newindex) % svs.numSnapshotEntities];
+
+		if ( !ED_TableTrackEntity( &deltaTable, newent ) ) {
+			Com_Error( ERR_DROP, "SV_EmitPacketEntities: bad current entity" );
+		}
+	}
+
+	ED_TableFinishFrame( &deltaTable );
+	if ( !ED_BuildChangeset( &deltaTable, &changeset ) ||
+		!ED_ValidateChangeset( &changeset ) ) {
+		Com_Error( ERR_DROP, "SV_EmitPacketEntities: invalid changeset" );
+	}
+
+	ED_WriteChangeset( msg, &changeset );
+}
+
+static void SV_EmitPacketEntities( clientSnapshot_t *from, clientSnapshot_t *to,
+	msg_t *msg, client_t *client ) {
+#ifdef LEGACY_PROTOCOL
+	if ( client->compat ) {
+		SV_EmitPacketEntitiesLegacy( from, to, msg );
+		return;
+	}
+#endif
+	SV_EmitPacketEntitiesChangeset( from, to, msg );
 }
 
 
@@ -197,7 +255,7 @@ static void SV_WriteSnapshotToClient( client_t *client, msg_t *msg ) {
 	}
 
 	// delta encode the entities
-	SV_EmitPacketEntities (oldframe, frame, msg);
+	SV_EmitPacketEntities (oldframe, frame, msg, client);
 
 	// padding for rate debugging
 	if ( sv_padPackets->integer ) {
