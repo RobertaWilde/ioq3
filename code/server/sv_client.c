@@ -334,6 +334,10 @@ void SV_DirectConnect( netadr_t from ) {
 	intptr_t		denied;
 	int			count;
 	char		*ip;
+	char		seatId[SV_SEAT_ID_LEN];
+	qboolean	seatIdIsAccount;
+	int			seatNum;
+	int			conflictSeat;
 #ifdef LEGACY_PROTOCOL
 	qboolean	compat = qfalse;
 #endif
@@ -399,6 +403,9 @@ void SV_DirectConnect( netadr_t from ) {
 	}
 	Info_SetValueForKey( userinfo, "ip", ip );
 
+	// identity used by the seat table to recognize a returning occupant
+	SV_SeatIdentity( userinfo, seatId, sizeof( seatId ), &seatIdIsAccount );
+
 	// see if the challenge is valid (LAN clients don't need to challenge)
 	if (!NET_IsLocalAddress(from))
 	{
@@ -458,6 +465,9 @@ void SV_DirectConnect( netadr_t from ) {
 		if ( cl->state == CS_FREE ) {
 			continue;
 		}
+		if ( SV_SeatIsClosed( i ) ) {
+			continue;	// seat was closed by the room owner
+		}
 		if ( NET_CompareBaseAdr( from, cl->netchan.remoteAddress )
 			&& ( cl->netchan.qport == qport 
 			|| from.port == cl->netchan.remoteAddress.port ) ) {
@@ -494,12 +504,27 @@ void SV_DirectConnect( netadr_t from ) {
 	}
 
 	newcl = NULL;
-	for ( i = startIndex; i < sv_maxclients->integer ; i++ ) {
-		cl = &svs.clients[i];
-		if (cl->state == CS_FREE) {
-			newcl = cl;
-			break;
+
+	// seat decision: a reconnecting occupant gets their reserved seat back
+	// (even when the room is otherwise full), expired reservations are
+	// released, closed seats are skipped
+	conflictSeat = -1;
+	seatNum = SV_SeatDecideForConnect( seatId, seatIdIsAccount, startIndex, &conflictSeat );
+	if ( seatNum == SV_SEAT_DECIDE_DUPLICATE ) {
+		// same account logged in twice
+		if ( !sv_seatLoginConflict->integer ) {
+			NET_OutOfBandPrint( NS_SERVER, from,
+				"print\nThis account is already connected from another location.\n" );
+			Com_DPrintf( "Rejected a duplicate login.\n" );
+			return;
 		}
+		// the new login replaces the old connection and moves back
+		// into the original seat
+		SV_DropClient( &svs.clients[conflictSeat], "connected from another location" );
+		seatNum = SV_SeatDecideForConnect( seatId, seatIdIsAccount, startIndex, &conflictSeat );
+	}
+	if ( seatNum >= 0 ) {
+		newcl = &svs.clients[seatNum];
 	}
 
 	if ( !newcl ) {
@@ -576,6 +601,7 @@ gotnewcl:
 	Com_DPrintf( "Going from CS_FREE to CS_CONNECTED for %s\n", newcl->name );
 
 	newcl->state = CS_CONNECTED;
+	SV_SeatOnConnect( clientNum, seatId );
 	newcl->lastSnapshotTime = 0;
 	newcl->lastPacketTime = svs.time;
 	newcl->lastConnectTime = svs.time;
@@ -675,6 +701,9 @@ void SV_DropClient( client_t *drop, const char *reason ) {
 	// call the prog function for removing a client
 	// this will remove the body, among other things
 	VM_Call( gvm, GAME_CLIENT_DISCONNECT, drop - svs.clients );
+
+	// keep the seat reserved for a while so the player can reclaim it
+	SV_SeatOnDisconnect( drop - svs.clients, isBot );
 
 	// add the disconnect command
 	SV_SendServerCommand( drop, "disconnect \"%s\"", reason);

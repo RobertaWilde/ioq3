@@ -1534,6 +1534,9 @@ void SV_AddOperatorCommands( void ) {
 	Cmd_AddCommand ("kicknum", SV_KickNum_f);
 	Cmd_AddCommand ("clientkick", SV_KickNum_f); // Legacy command
 	Cmd_AddCommand ("status", SV_Status_f);
+	Cmd_AddCommand ("seatstatus", SV_SeatStatus_f);
+	Cmd_AddCommand ("seatclose", SV_SeatClose_f);
+	Cmd_AddCommand ("seatopen", SV_SeatOpen_f);
 	Cmd_AddCommand ("serverinfo", SV_Serverinfo_f);
 	Cmd_AddCommand ("systeminfo", SV_Systeminfo_f);
 	Cmd_AddCommand ("dumpuser", SV_DumpUser_f);

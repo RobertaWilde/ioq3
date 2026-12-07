@@ -48,20 +48,17 @@ int SV_BotAllocateClient(void) {
 	int			i;
 	client_t	*cl;
 
-	// find a client slot
-	for ( i = 0, cl = svs.clients; i < sv_maxclients->integer; i++, cl++ ) {
-		if ( cl->state == CS_FREE ) {
-			break;
-		}
-	}
-
-	if ( i == sv_maxclients->integer ) {
+	// find a client slot, skipping reserved and closed seats
+	i = SV_SeatDecideBot();
+	if ( i < 0 ) {
 		return -1;
 	}
+	cl = &svs.clients[i];
 
 	cl->gentity = SV_GentityNum( i );
 	cl->gentity->s.number = i;
 	cl->state = CS_ACTIVE;
+	SV_SeatOnConnect( i, "" );
 	cl->lastPacketTime = svs.time;
 	cl->netchan.remoteAddress.type = NA_BOT;
 	cl->rate = 16384;

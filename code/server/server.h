@@ -26,6 +26,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../game/g_public.h"
 #include "../game/bg_public.h"
 
+#include "sv_seat_core.h"
+
 //=============================================================================
 
 #define	PERS_SCORE				0		// !!! MUST NOT CHANGE, SERVER AND
@@ -245,6 +247,7 @@ typedef struct {
 	netadr_t	authorizeAddress;			// authorize server address
 #endif
 	int			masterResolveTime[MAX_MASTER_SERVERS]; // next svs.time that server should do dns lookup for master server
+	svSeatTable_t seatTable;				// seat -> occupant -> reservation expiry -> state
 } serverStatic_t;
 
 #define SERVER_MAXBANS	1024
@@ -295,6 +298,8 @@ extern	cvar_t	*sv_lanForceRate;
 extern	cvar_t	*sv_strictAuth;
 #endif
 extern	cvar_t	*sv_banFile;
+extern	cvar_t	*sv_seatReserveTime;
+extern	cvar_t	*sv_seatLoginConflict;
 
 extern	serverBan_t serverBans[SERVER_MAXBANS];
 extern	int serverBansCount;
@@ -390,6 +395,23 @@ int SV_SendQueuedMessages(void);
 // sv_ccmds.c
 //
 void SV_Heartbeat_f( void );
+
+//
+// sv_seat.c
+//
+void		SV_SeatInitCvars( void );
+void		SV_SeatInit( void );
+void		SV_SeatShutdown( void );
+void		SV_SeatResize( void );
+void		SV_SeatIdentity( const char *userinfo, char *out, int outSize, qboolean *isAccount );
+int			SV_SeatDecideForConnect( const char *id, qboolean isAccount, int startIndex, int *conflictSeat );
+int			SV_SeatDecideBot( void );
+void		SV_SeatOnConnect( int clientNum, const char *id );
+void		SV_SeatOnDisconnect( int clientNum, qboolean isBot );
+qboolean	SV_SeatIsClosed( int clientNum );
+void		SV_SeatStatus_f( void );
+void		SV_SeatClose_f( void );
+void		SV_SeatOpen_f( void );
 
 //
 // sv_snapshot.c
