@@ -21,6 +21,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 
 #include "server.h"
+#include "sv_spectator_visibility.h"
 
 
 /*
@@ -290,15 +291,14 @@ SV_AddEntitiesVisibleFromPoint
 ===============
 */
 static void SV_AddEntitiesVisibleFromPoint( vec3_t origin, clientSnapshot_t *frame, 
-									snapshotEntityNumbers_t *eNums, qboolean portal ) {
-	int		e, i;
+									snapshotEntityNumbers_t *eNums,
+									qboolean outOfBoundsView ) {
+	int		e;
 	sharedEntity_t *ent;
 	svEntity_t	*svEnt;
-	int		l;
 	int		clientarea, clientcluster;
 	int		leafnum;
 	byte	*clientpvs;
-	byte	*bitvector;
 
 	// during an error shutdown message we may need to transmit
 	// the shutdown message after the server has shutdown, so
@@ -367,6 +367,10 @@ static void SV_AddEntitiesVisibleFromPoint( vec3_t origin, clientSnapshot_t *fra
 			continue;
 		}
 
+		if ( outOfBoundsView ) {
+			continue;
+		}
+
 		// ignore if not touching a PV leaf
 		// check area
 		if ( !CM_AreasConnected( clientarea, svEnt->areanum ) ) {
@@ -377,35 +381,10 @@ static void SV_AddEntitiesVisibleFromPoint( vec3_t origin, clientSnapshot_t *fra
 			}
 		}
 
-		bitvector = clientpvs;
-
-		// check individual leafs
-		if ( !svEnt->numClusters ) {
+		if ( !SV_SpectatorVisibility_EntityClustersVisible(
+				svEnt->numClusters, svEnt->clusternums, svEnt->lastCluster,
+				clientpvs ) ) {
 			continue;
-		}
-		l = 0;
-		for ( i=0 ; i < svEnt->numClusters ; i++ ) {
-			l = svEnt->clusternums[i];
-			if ( bitvector[l >> 3] & (1 << (l&7) ) ) {
-				break;
-			}
-		}
-
-		// if we haven't found it to be visible,
-		// check overflow clusters that coudln't be stored
-		if ( i == svEnt->numClusters ) {
-			if ( svEnt->lastCluster ) {
-				for ( ; l <= svEnt->lastCluster ; l++ ) {
-					if ( bitvector[l >> 3] & (1 << (l&7) ) ) {
-						break;
-					}
-				}
-				if ( l == svEnt->lastCluster ) {
-					continue;	// not visible
-				}
-			} else {
-				continue;
-			}
 		}
 
 		// add it
@@ -420,7 +399,7 @@ static void SV_AddEntitiesVisibleFromPoint( vec3_t origin, clientSnapshot_t *fra
 					continue;
 				}
 			}
-			SV_AddEntitiesVisibleFromPoint( ent->s.origin2, frame, eNums, qtrue );
+			SV_AddEntitiesVisibleFromPoint( ent->s.origin2, frame, eNums, qfalse );
 		}
 
 	}
@@ -441,6 +420,9 @@ For viewing through other player's eyes, clent can be something other than clien
 */
 static void SV_BuildClientSnapshot( client_t *client ) {
 	vec3_t						org;
+	vec3_t						worldMins;
+	vec3_t						worldMaxs;
+	qboolean					outOfBoundsView;
 	clientSnapshot_t			*frame;
 	snapshotEntityNumbers_t		entityNumbers;
 	int							i;
@@ -487,9 +469,20 @@ static void SV_BuildClientSnapshot( client_t *client ) {
 	VectorCopy( ps->origin, org );
 	org[2] += ps->viewheight;
 
+	outOfBoundsView = qfalse;
+	if ( ps->persistant[PERS_TEAM] == TEAM_SPECTATOR &&
+		!( ps->pm_flags & PMF_FOLLOW ) &&
+		( ps->pm_type == PM_SPECTATOR || ps->pm_type == PM_NOCLIP ) ) {
+		CM_ModelBounds( CM_InlineModel( 0 ), worldMins, worldMaxs );
+		if ( !SV_SpectatorVisibility_PointInBounds( org, worldMins, worldMaxs,
+				SV_SPECTATOR_VIS_BOUND_EPSILON ) ) {
+			outOfBoundsView = qtrue;
+		}
+	}
+
 	// add all the entities directly visible to the eye, which
 	// may include portal entities that merge other viewpoints
-	SV_AddEntitiesVisibleFromPoint( org, frame, &entityNumbers, qfalse );
+	SV_AddEntitiesVisibleFromPoint( org, frame, &entityNumbers, outOfBoundsView );
 
 	// if there were portals visible, there may be out of order entities
 	// in the list which will need to be resorted for the delta compression

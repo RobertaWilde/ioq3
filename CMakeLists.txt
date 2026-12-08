@@ -36,6 +36,7 @@ option(USE_INTERNAL_JPEG "Use internal copy of libjpeg" ${USE_INTERNAL_LIBS})
 option(USE_INTERNAL_OGG "Use internal copy of ogg" ${USE_INTERNAL_LIBS})
 option(USE_INTERNAL_VORBIS "Use internal copy of vorbis" ${USE_INTERNAL_LIBS})
 option(USE_INTERNAL_OPUS "Use internal copy of opus" ${USE_INTERNAL_LIBS})
+option(BUILD_SPECTATOR_VISIBILITY_TESTS "Build spectator visibility tests" OFF)
 
 # Release build by default, set externally if you want something else
 if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
@@ -105,3 +106,8 @@ include(missionpack)
 
 include(post_configure)
 include(installer)
+
+if(BUILD_SPECTATOR_VISIBILITY_TESTS OR BUILD_TESTING)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
