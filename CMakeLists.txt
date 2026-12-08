@@ -28,6 +28,7 @@ option(USE_CODEC_OPUS "Ogg Opus support" ON)
 option(USE_VOIP "Voice chat" ON)
 option(USE_MUMBLE "Mumble support" ON)
 option(USE_FREETYPE "Freetype font rendering" OFF)
+option(BUILD_ENTITY_ORDER_TESTS "Build entity creation order tests" OFF)
 
 option(USE_INTERNAL_LIBS "Use internally packaged libraries" ON)
 option(USE_INTERNAL_SDL "Use internal SDL binary (if available)" ${USE_INTERNAL_LIBS})
@@ -105,3 +106,8 @@ include(missionpack)
 
 include(post_configure)
 include(installer)
+
+if(BUILD_ENTITY_ORDER_TESTS OR BUILD_TESTING)
+    enable_testing()
+    add_subdirectory(tests)
+endif()

@@ -24,8 +24,40 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // not necessarily every single rendered frame
 
 #include "cg_local.h"
+#include "../qcommon/entity_creation_order.h"
 
 
+/*
+==================
+CG_BuildCreationOrder
+
+Return the dependency-safe input indices for a snapshot.  If the batch has
+an impossible duplicate/cycle, retain the protocol's numeric order so gameplay
+remains available instead of dropping the snapshot.
+==================
+*/
+static int CG_BuildCreationOrder( const snapshot_t *snap, int *order, int orderCapacity ) {
+	entity_creation_plan_t plan;
+	int	i;
+
+	if ( snap == NULL || order == NULL || orderCapacity < snap->numEntities ||
+		snap->numEntities <= 0 ) {
+		return 0;
+	}
+
+	if ( EntityCreationOrder_BuildStates( snap->entities, snap->numEntities, &plan ) ==
+		ENTITY_CREATION_ORDER_OK ) {
+		for ( i = 0; i < plan.count; i++ ) {
+			order[i] = plan.indices[i];
+		}
+		return plan.count;
+	}
+
+	for ( i = 0; i < snap->numEntities; i++ ) {
+		order[i] = i;
+	}
+	return snap->numEntities;
+}
 
 /*
 ==================
@@ -82,6 +114,9 @@ All other times will use CG_TransitionSnapshot instead.
 */
 void CG_SetInitialSnapshot( snapshot_t *snap ) {
 	int				i;
+	int				order[MAX_ENTITIES_IN_SNAPSHOT];
+	int				orderCount;
+	int				orderIndex;
 	centity_t		*cent;
 	entityState_t	*state;
 
@@ -89,16 +124,17 @@ void CG_SetInitialSnapshot( snapshot_t *snap ) {
 
 	BG_PlayerStateToEntityState( &snap->ps, &cg_entities[ snap->ps.clientNum ].currentState, qfalse );
 
-	// sort out solid entities
-	CG_BuildSolidList();
-
 	CG_ExecuteNewServerCommands( snap->serverCommandSequence );
 
 	// set our local weapon selection pointer to
 	// what the server has indicated the current weapon is
 	CG_Respawn();
 
-	for ( i = 0 ; i < cg.snap->numEntities ; i++ ) {
+	orderCount = CG_BuildCreationOrder( cg.snap, order, ARRAY_LEN( order ) );
+
+	// Populate entity states in dependency order before firing events.
+	for ( orderIndex = 0 ; orderIndex < orderCount ; orderIndex++ ) {
+		i = order[ orderIndex ];
 		state = &cg.snap->entities[ i ];
 		cent = &cg_entities[ state->number ];
 
@@ -108,6 +144,16 @@ void CG_SetInitialSnapshot( snapshot_t *snap ) {
 		cent->currentValid = qtrue;
 
 		CG_ResetEntity( cent );
+	}
+
+	// The solid list now sees the complete initial entity table.
+	CG_BuildSolidList();
+
+	// Events use the same order so referenced source/target units exist.
+	for ( orderIndex = 0 ; orderIndex < orderCount ; orderIndex++ ) {
+		i = order[ orderIndex ];
+		state = &cg.snap->entities[ i ];
+		cent = &cg_entities[ state->number ];
 
 		// check for events
 		CG_CheckEvents( cent );
@@ -126,6 +172,9 @@ static void CG_TransitionSnapshot( void ) {
 	centity_t			*cent;
 	snapshot_t			*oldFrame;
 	int					i;
+	int					order[MAX_ENTITIES_IN_SNAPSHOT];
+	int					orderCount;
+	int					orderIndex;
 
 	if ( !cg.snap ) {
 		CG_Error( "CG_TransitionSnapshot: NULL cg.snap" );
@@ -154,7 +203,10 @@ static void CG_TransitionSnapshot( void ) {
 	BG_PlayerStateToEntityState( &cg.snap->ps, &cg_entities[ cg.snap->ps.clientNum ].currentState, qfalse );
 	cg_entities[ cg.snap->ps.clientNum ].interpolate = qfalse;
 
-	for ( i = 0 ; i < cg.snap->numEntities ; i++ ) {
+	orderCount = CG_BuildCreationOrder( cg.snap, order, ARRAY_LEN( order ) );
+
+	for ( orderIndex = 0 ; orderIndex < orderCount ; orderIndex++ ) {
+		i = order[ orderIndex ];
 		cent = &cg_entities[ cg.snap->entities[ i ].number ];
 		CG_TransitionEntity( cent );
 
