@@ -25,6 +25,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../qcommon/q_shared.h"
 #include "bg_public.h"
 #include "g_public.h"
+#include "g_combo.h"
 
 //==================================================================
 
@@ -269,6 +270,10 @@ struct gclient_s {
 	int			buttons;
 	int			oldbuttons;
 	int			latched_buttons;
+
+	// Frame-rate independent melee combo input buffer.
+	int			comboRawAttackDown;
+	gComboTiming_t	comboTiming;
 
 	vec3_t		oldOrigin;
 

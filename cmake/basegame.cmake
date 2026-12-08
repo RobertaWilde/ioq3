@@ -52,6 +52,7 @@ set(GAME_SOURCES
     ${SOURCE_DIR}/game/g_bot.c
     ${SOURCE_DIR}/game/g_client.c
     ${SOURCE_DIR}/game/g_cmds.c
+    ${SOURCE_DIR}/game/g_combo.c
     ${SOURCE_DIR}/game/g_combat.c
     ${SOURCE_DIR}/game/g_items.c
     ${SOURCE_DIR}/game/g_mem.c

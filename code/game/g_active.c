@@ -22,6 +22,58 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 //
 
 #include "g_local.h"
+#include "g_combo.h"
+
+/*
+===============
+Combo_TrackClientCommand
+
+Record a physical gauntlet attack edge against the absolute attack timeline
+and keep a buffered chain request alive in the user command until the next
+swing can start.  The raw edge is tracked separately so synthetic replay bits
+are never mistaken for a new physical key press.
+===============
+*/
+static void Combo_TrackClientCommand( gclient_t *client, usercmd_t *ucmd ) {
+	int	rawAttack;
+	int	rawPressed;
+
+	rawAttack = ( ucmd->buttons & BUTTON_ATTACK ) != 0;
+	rawPressed = rawAttack && !client->comboRawAttackDown;
+	client->comboRawAttackDown = rawAttack;
+
+	if ( rawPressed
+		&& client->ps.weapon == WP_GAUNTLET
+		&& client->ps.weaponstate == WEAPON_FIRING
+		&& client->ps.weaponTime > 0 ) {
+		G_Combo_RecordPress( &client->comboTiming, ucmd->serverTime );
+	}
+
+	if ( client->comboTiming.hasPending ) {
+		G_Combo_Update( &client->comboTiming, ucmd->serverTime );
+
+		if ( G_Combo_BufferActive( &client->comboTiming, ucmd->serverTime ) ) {
+			ucmd->buttons |= BUTTON_ATTACK;
+		}
+	}
+}
+
+/*
+===============
+Combo_ObservePmove
+
+PM_Weapon() starts the gauntlet swing with a 400 ms weapon timer.  Record
+that absolute timeline once the new firing state is visible.
+===============
+*/
+static void Combo_ObservePmove( gclient_t *client, const usercmd_t *ucmd ) {
+	if ( client->ps.weapon == WP_GAUNTLET
+		&& client->ps.weaponstate == WEAPON_FIRING
+		&& client->ps.weaponTime == G_COMBO_ATTACK_DURATION_MS ) {
+		G_Combo_BeginAttack( &client->comboTiming, ucmd->serverTime,
+			G_COMBO_ATTACK_DURATION_MS );
+	}
+}
 
 
 /*
@@ -858,6 +910,8 @@ void ClientThink_real( gentity_t *ent ) {
 		Weapon_HookFree(client->hook);
 	}
 
+	Combo_TrackClientCommand( client, ucmd );
+
 	// set up for pmove
 	oldEventSequence = client->ps.eventSequence;
 
@@ -940,6 +994,8 @@ void ClientThink_real( gentity_t *ent ) {
 #else
 		Pmove (&pm);
 #endif
+
+	Combo_ObservePmove( client, ucmd );
 
 	// save results of pmove
 	if ( ent->client->ps.eventSequence != oldEventSequence ) {
