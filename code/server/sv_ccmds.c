@@ -21,6 +21,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 
 #include "server.h"
+#include "sv_item_consume.h"
 
 /*
 ===============================================================================
@@ -1472,6 +1473,75 @@ static void SV_CompleteMapName( char *args, int argNum ) {
 
 /*
 ==================
+SV_ItemConsume_f
+==================
+*/
+static void SV_ItemConsume_f( void ) {
+	svItemConsumeStats_t stats;
+	svItemConsumeAudit_t audit[SV_ITEMCONS_AUDIT_SIZE];
+	int client_num;
+	int audit_count;
+	int i;
+
+	if ( Cmd_Argc() > 2 ) {
+		Com_Printf( "Usage: %s [client number]\n", Cmd_Argv( 0 ) );
+		return;
+	}
+
+	if ( Cmd_Argc() == 1 ) {
+		SV_ItemConsume_GetGlobalStats( &stats );
+		Com_Printf( "ItemConsume: authorized=%llu committed=%llu "
+			"rolled_back=%llu rejected=%llu pending=%llu\n",
+			(unsigned long long)stats.authorized,
+			(unsigned long long)stats.committed,
+			(unsigned long long)stats.rolled_back,
+			(unsigned long long)stats.rejected,
+			(unsigned long long)stats.pending );
+		audit_count = SV_ItemConsume_GetGlobalAudit( audit,
+			SV_ITEMCONS_AUDIT_SIZE );
+		for ( i = 0; i < audit_count; i++ ) {
+			Com_Printf( "  global reject player=%u item=%u qty=%lld "
+				"time=%lld reason=%s\n",
+				audit[i].player_id, audit[i].item_id,
+				(long long)audit[i].quantity,
+				(long long)audit[i].timestamp_ms,
+				SV_ItemConsume_ResultString( (int)audit[i].result ) );
+		}
+		return;
+	}
+
+	client_num = atoi( Cmd_Argv( 1 ) );
+	if ( client_num < 0 || client_num >= sv_maxclients->integer ) {
+		Com_Printf( "Invalid client number\n" );
+		return;
+	}
+
+	SV_ItemConsume_GetStats( (uint32_t)client_num, &stats );
+	Com_Printf( "ItemConsume client %d: authorized=%llu committed=%llu "
+		"rolled_back=%llu rejected=%llu pending=%llu peak=%llu\n",
+		client_num,
+		(unsigned long long)stats.authorized,
+		(unsigned long long)stats.committed,
+		(unsigned long long)stats.rolled_back,
+		(unsigned long long)stats.rejected,
+		(unsigned long long)stats.pending,
+		(unsigned long long)stats.pending_peak );
+
+	audit_count = SV_ItemConsume_GetAudit( (uint32_t)client_num, audit,
+		SV_ITEMCONS_AUDIT_SIZE );
+	for ( i = 0; i < audit_count; i++ ) {
+		Com_Printf( "  reject seq=%llu player=%u item=%u qty=%lld "
+			"time=%lld reason=%s\n",
+			(unsigned long long)audit[i].sequence,
+			audit[i].player_id, audit[i].item_id,
+			(long long)audit[i].quantity,
+			(long long)audit[i].timestamp_ms,
+			SV_ItemConsume_ResultString( (int)audit[i].result ) );
+	}
+}
+
+/*
+==================
 SV_CompletePlayerName
 ==================
 */
@@ -1539,6 +1609,7 @@ void SV_AddOperatorCommands( void ) {
 	Cmd_AddCommand ("dumpuser", SV_DumpUser_f);
 	Cmd_AddCommand ("map_restart", SV_MapRestart_f);
 	Cmd_AddCommand ("sectorlist", SV_SectorList_f);
+	Cmd_AddCommand ("sv_itemconsume", SV_ItemConsume_f);
 	Cmd_AddCommand ("map", SV_Map_f);
 	Cmd_SetCommandCompletionFunc( "map", SV_CompleteMapName );
 #ifndef PRE_RELEASE_DEMO

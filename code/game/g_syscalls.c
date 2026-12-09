@@ -210,6 +210,14 @@ void trap_GetUsercmd( int clientNum, usercmd_t *cmd ) {
 	syscall( G_GET_USERCMD, clientNum, cmd );
 }
 
+int trap_ItemConsumeBegin( int clientNum, int itemId, int quantity, int commandTime ) {
+	return syscall( G_ITEM_CONSUME_BEGIN, clientNum, itemId, quantity, commandTime );
+}
+
+void trap_ItemConsumeEnd( int clientNum, qboolean consumed ) {
+	syscall( G_ITEM_CONSUME_END, clientNum, consumed );
+}
+
 qboolean trap_GetEntityToken( char *buffer, int bufferSize ) {
 	return syscall( G_GET_ENTITY_TOKEN, buffer, bufferSize );
 }

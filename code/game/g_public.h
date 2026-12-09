@@ -230,6 +230,9 @@ typedef enum {
 	// 1.32
 	G_FS_SEEK,
 
+	G_ITEM_CONSUME_BEGIN,	// ( int clientNum, int itemId, int quantity, int commandTime )
+	G_ITEM_CONSUME_END,		// ( int clientNum, qboolean consumed )
+
 	BOTLIB_SETUP = 200,				// ( void );
 	BOTLIB_SHUTDOWN,				// ( void );
 	BOTLIB_LIBVAR_SET,

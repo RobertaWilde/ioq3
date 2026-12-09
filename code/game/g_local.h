@@ -790,6 +790,9 @@ void	trap_BotFreeClient( int clientNum );
 void	trap_GetUsercmd( int clientNum, usercmd_t *cmd );
 qboolean	trap_GetEntityToken( char *buffer, int bufferSize );
 
+int		trap_ItemConsumeBegin( int clientNum, int itemId, int quantity, int commandTime );
+void	trap_ItemConsumeEnd( int clientNum, qboolean consumed );
+
 int		trap_DebugPolygonCreate(int color, int numPoints, vec3_t *points);
 void	trap_DebugPolygonDelete(int id);
 

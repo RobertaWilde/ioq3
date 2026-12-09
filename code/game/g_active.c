@@ -756,7 +756,9 @@ void ClientThink_real( gentity_t *ent ) {
 	pmove_t		pm;
 	int			oldEventSequence;
 	int			msec;
+	int			holdableItem;
 	usercmd_t	*ucmd;
+	qboolean	itemUseAuthorized;
 
 	client = ent->client;
 
@@ -902,8 +904,23 @@ void ClientThink_real( gentity_t *ent ) {
 	}
 #endif
 
+	itemUseAuthorized = qfalse;
+	holdableItem = client->ps.stats[STAT_HOLDABLE_ITEM];
+
 	pm.ps = &client->ps;
 	pm.cmd = *ucmd;
+	if ( ( pm.cmd.buttons & BUTTON_USE_HOLDABLE )
+		&& !( pm.ps->pm_flags & PMF_USE_ITEM_HELD )
+		&& pm.ps->pm_type < PM_DEAD
+		&& pm.ps->stats[STAT_HEALTH] > 0
+		&& holdableItem > 0 && holdableItem < MAX_ITEMS ) {
+		if ( trap_ItemConsumeBegin( client - level.clients, holdableItem, 1,
+			pm.cmd.serverTime ) == 0 ) {
+			itemUseAuthorized = qtrue;
+		} else {
+			pm.cmd.buttons &= ~BUTTON_USE_HOLDABLE;
+		}
+	}
 	if ( pm.ps->pm_type == PM_DEAD ) {
 		pm.tracemask = MASK_PLAYERSOLID & ~CONTENTS_BODY;
 	}
@@ -940,6 +957,11 @@ void ClientThink_real( gentity_t *ent ) {
 #else
 		Pmove (&pm);
 #endif
+
+	if ( itemUseAuthorized ) {
+		trap_ItemConsumeEnd( client - level.clients,
+			client->ps.stats[STAT_HOLDABLE_ITEM] != holdableItem );
+	}
 
 	// save results of pmove
 	if ( ent->client->ps.eventSequence != oldEventSequence ) {

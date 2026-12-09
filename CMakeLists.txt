@@ -18,6 +18,7 @@ option(BUILD_RENDERER_GL2 "Build GL2 renderer" ON)
 option(BUILD_GAME_LIBRARIES "Build game module libraries" ON)
 option(BUILD_GAME_QVMS "Build game module qvms" ON)
 option(BUILD_STANDALONE "Build binaries for standalone games" OFF)
+option(BUILD_TESTS "Build server unit tests" OFF)
 
 option(USE_RENDERER_DLOPEN "Dynamically load the renderer(s)" ON)
 option(USE_OPENAL "OpenAL audio" ON)
@@ -105,3 +106,15 @@ include(missionpack)
 
 include(post_configure)
 include(installer)
+
+if(BUILD_TESTS AND NOT WIN32)
+    enable_testing()
+    find_package(Threads REQUIRED)
+
+    add_executable(item_consume_tests
+        ${SOURCE_DIR}/server/sv_item_consume.c
+        ${SOURCE_DIR}/server/test_sv_item_consume.c)
+    target_include_directories(item_consume_tests PRIVATE ${SOURCE_DIR}/server)
+    target_link_libraries(item_consume_tests PRIVATE Threads::Threads)
+    add_test(NAME item_consume_tests COMMAND item_consume_tests)
+endif()

@@ -22,6 +22,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // sv_game.c -- interface to the game dll
 
 #include "server.h"
+#include "sv_item_consume_server.h"
 
 #include "../botlib/botlib.h"
 
@@ -404,6 +405,11 @@ intptr_t SV_GameSystemCalls( intptr_t *args ) {
 
 	case G_GET_USERCMD:
 		SV_GetUsercmd( args[1], VMA(2) );
+		return 0;
+	case G_ITEM_CONSUME_BEGIN:
+		return SV_ItemConsume_BeginClientUse( args[1], args[2], args[3], args[4] );
+	case G_ITEM_CONSUME_END:
+		SV_ItemConsume_EndClientUse( args[1], args[2] );
 		return 0;
 	case G_GET_ENTITY_TOKEN:
 		{

@@ -27,6 +27,8 @@ endif()
 
 list(APPEND SERVER_BINARY_SOURCES
     ${SERVER_SOURCES}
+    ${SOURCE_DIR}/server/sv_item_consume.c
+    ${SOURCE_DIR}/server/sv_item_consume_server.c
     ${NULL_SOURCES}
     ${COMMON_SOURCES}
     ${BOTLIB_SOURCES}
