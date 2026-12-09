@@ -838,7 +838,7 @@ G_Say
 ==================
 */
 
-static void G_SayTo( gentity_t *ent, gentity_t *other, int mode, int color, const char *name, const char *message ) {
+static void G_SayTo( gentity_t *ent, gentity_t *other, gentity_t *target, int mode, int color, const char *name, const char *message ) {
 	if (!other) {
 		return;
 	}
@@ -851,7 +851,16 @@ static void G_SayTo( gentity_t *ent, gentity_t *other, int mode, int color, cons
 	if ( other->client->pers.connected != CON_CONNECTED ) {
 		return;
 	}
+	if ( mode != SAY_ALL && mode != SAY_TEAM && mode != SAY_TELL && mode != SAY_SPEC ) {
+		return;
+	}
+	if ( mode == SAY_TELL && other != target ) {
+		return;
+	}
 	if ( mode == SAY_TEAM  && !OnSameTeam(ent, other) ) {
+		return;
+	}
+	if ( mode == SAY_SPEC && other->client->sess.sessionTeam != TEAM_SPECTATOR ) {
 		return;
 	}
 	// no chatting to players in tournements
@@ -862,11 +871,22 @@ static void G_SayTo( gentity_t *ent, gentity_t *other, int mode, int color, cons
 	}
 
 	trap_SendServerCommand( other-g_entities, va("%s \"%s%c%c%s\"", 
-		mode == SAY_TEAM ? "tchat" : "chat",
+		mode == SAY_TEAM ? "tchat" : mode == SAY_SPEC ? "schat" : "chat",
 		name, Q_COLOR_ESCAPE, color, message));
 }
 
 #define EC		"\x19"
+
+#define CHAT_RATE_LIMIT		20
+#define CHAT_RATE_WINDOW	1000
+
+static void G_RejectChat( gentity_t *ent, const char *reason ) {
+	if (!ent || !ent->client) {
+		return;
+	}
+	G_LogPrintf( "chat rejected: %s: %s\n", ent->client->pers.netname, reason );
+	trap_SendServerCommand( ent-g_entities, va( "print \"Chat rejected: %s\n\"", reason ) );
+}
 
 void G_Say( gentity_t *ent, gentity_t *target, int mode, const char *chatText ) {
 	int			j;
@@ -874,15 +894,56 @@ void G_Say( gentity_t *ent, gentity_t *target, int mode, const char *chatText ) 
 	int			color;
 	char		name[64];
 	// don't let text be too long for malicious reasons
-	char		text[MAX_SAY_TEXT];
+	char		text[MAX_SAY_TEXT + 1];
 	char		location[64];
+	int			textLength;
 
-	if ( g_gametype.integer < GT_TEAM && mode == SAY_TEAM ) {
-		mode = SAY_ALL;
+	if ( !ent || !ent->client || !chatText ) {
+		return;
+	}
+	if ( mode < SAY_ALL || mode > SAY_SPEC ) {
+		G_RejectChat( ent, "invalid channel" );
+		return;
+	}
+	if ( !chatText[0] ) {
+		G_RejectChat( ent, "empty message" );
+		return;
+	}
+	for ( textLength = 0; textLength <= MAX_SAY_TEXT && chatText[textLength]; textLength++ ) {
+	}
+	if ( textLength > MAX_SAY_TEXT ) {
+		G_RejectChat( ent, "message too long" );
+		return;
+	}
+	if ( mode == SAY_TEAM && g_gametype.integer < GT_TEAM ) {
+		G_RejectChat( ent, "team channel unavailable" );
+		return;
+	}
+	if ( mode == SAY_SPEC && ent->client->sess.sessionTeam != TEAM_SPECTATOR ) {
+		G_RejectChat( ent, "spectator channel unavailable" );
+		return;
+	}
+	if ( mode == SAY_TELL ) {
+		if ( !target || !target->inuse || !target->client ||
+			target->client->pers.connected != CON_CONNECTED ) {
+			G_RejectChat( ent, "invalid private target" );
+			return;
+		}
+	} else if ( target ) {
+		G_RejectChat( ent, "target requires private channel" );
+		return;
+	}
+	if ( ent->client->chatWindowStart > level.time ||
+		level.time - ent->client->chatWindowStart >= CHAT_RATE_WINDOW ) {
+		ent->client->chatWindowStart = level.time;
+		ent->client->chatWindowCount = 0;
+	}
+	if ( ent->client->chatWindowCount >= CHAT_RATE_LIMIT ) {
+		G_RejectChat( ent, "rate limit exceeded" );
+		return;
 	}
 
 	switch ( mode ) {
-	default:
 	case SAY_ALL:
 		G_LogPrintf( "say: %s: %s\n", ent->client->pers.netname, chatText );
 		Com_sprintf (name, sizeof(name), "%s%c%c"EC": ", ent->client->pers.netname, Q_COLOR_ESCAPE, COLOR_WHITE );
@@ -907,12 +968,22 @@ void G_Say( gentity_t *ent, gentity_t *target, int mode, const char *chatText ) 
 			Com_sprintf (name, sizeof(name), EC"[%s%c%c"EC"]"EC": ", ent->client->pers.netname, Q_COLOR_ESCAPE, COLOR_WHITE );
 		color = COLOR_MAGENTA;
 		break;
+	case SAY_SPEC:
+		G_LogPrintf( "specsay: %s: %s\n", ent->client->pers.netname, chatText );
+		Com_sprintf( name, sizeof(name), EC"[%s%c%c"EC"]"EC": ",
+			ent->client->pers.netname, Q_COLOR_ESCAPE, COLOR_WHITE );
+		color = COLOR_YELLOW;
+		break;
+	default:
+		G_RejectChat( ent, "invalid channel" );
+		return;
 	}
 
 	Q_strncpyz( text, chatText, sizeof(text) );
+	ent->client->chatWindowCount++;
 
 	if ( target ) {
-		G_SayTo( ent, target, mode, color, name, text );
+		G_SayTo( ent, target, target, mode, color, name, text );
 		return;
 	}
 
@@ -924,7 +995,7 @@ void G_Say( gentity_t *ent, gentity_t *target, int mode, const char *chatText ) 
 	// send it to all the appropriate clients
 	for (j = 0; j < level.maxclients; j++) {
 		other = &g_entities[j];
-		G_SayTo( ent, other, mode, color, name, text );
+		G_SayTo( ent, other, NULL, mode, color, name, text );
 	}
 }
 
@@ -1007,7 +1078,7 @@ static void Cmd_Tell_f( gentity_t *ent ) {
 
 
 #ifdef MISSIONPACK
-static void G_VoiceTo( gentity_t *ent, gentity_t *other, int mode, const char *id, qboolean voiceonly ) {
+static void G_VoiceTo( gentity_t *ent, gentity_t *other, gentity_t *target, int mode, const char *id, qboolean voiceonly ) {
 	int color;
 	char *cmd;
 
@@ -1018,6 +1089,15 @@ static void G_VoiceTo( gentity_t *ent, gentity_t *other, int mode, const char *i
 		return;
 	}
 	if (!other->client) {
+		return;
+	}
+	if ( other->client->pers.connected != CON_CONNECTED ) {
+		return;
+	}
+	if ( mode != SAY_ALL && mode != SAY_TEAM && mode != SAY_TELL ) {
+		return;
+	}
+	if ( mode == SAY_TELL && other != target ) {
 		return;
 	}
 	if ( mode == SAY_TEAM && !OnSameTeam(ent, other) ) {
@@ -1048,12 +1128,34 @@ void G_Voice( gentity_t *ent, gentity_t *target, int mode, const char *id, qbool
 	int			j;
 	gentity_t	*other;
 
-	if ( g_gametype.integer < GT_TEAM && mode == SAY_TEAM ) {
-		mode = SAY_ALL;
+	if ( !ent || !ent->client || !id ) {
+		return;
+	}
+	if ( !id[0] ) {
+		G_RejectChat( ent, "empty voice message" );
+		return;
+	}
+	if ( mode != SAY_ALL && mode != SAY_TEAM && mode != SAY_TELL ) {
+		G_RejectChat( ent, "invalid voice channel" );
+		return;
+	}
+	if ( mode == SAY_TEAM && g_gametype.integer < GT_TEAM ) {
+		G_RejectChat( ent, "team channel unavailable" );
+		return;
+	}
+	if ( mode == SAY_TELL ) {
+		if ( !target || !target->inuse || !target->client ||
+			target->client->pers.connected != CON_CONNECTED ) {
+			G_RejectChat( ent, "invalid private target" );
+			return;
+		}
+	} else if ( target ) {
+		G_RejectChat( ent, "target requires private channel" );
+		return;
 	}
 
 	if ( target ) {
-		G_VoiceTo( ent, target, mode, id, voiceonly );
+		G_VoiceTo( ent, target, target, mode, id, voiceonly );
 		return;
 	}
 
@@ -1065,7 +1167,7 @@ void G_Voice( gentity_t *ent, gentity_t *target, int mode, const char *id, qbool
 	// send it to all the appropriate clients
 	for (j = 0; j < level.maxclients; j++) {
 		other = &g_entities[j];
-		G_VoiceTo( ent, other, mode, id, voiceonly );
+		G_VoiceTo( ent, other, NULL, mode, id, voiceonly );
 	}
 }
 
@@ -1738,6 +1840,10 @@ void ClientCommand( int clientNum ) {
 		Cmd_Tell_f ( ent );
 		return;
 	}
+	if (Q_stricmp (cmd, "say_spec") == 0 || Q_stricmp (cmd, "say_spectator") == 0) {
+		Cmd_Say_f (ent, SAY_SPEC, qfalse);
+		return;
+	}
 #ifdef MISSIONPACK
 	if (Q_stricmp (cmd, "vsay") == 0) {
 		Cmd_Voice_f (ent, SAY_ALL, qfalse, qfalse);
@@ -1775,7 +1881,7 @@ void ClientCommand( int clientNum ) {
 
 	// ignore all other commands when at intermission
 	if (level.intermissiontime) {
-		Cmd_Say_f (ent, qfalse, qtrue);
+		trap_SendServerCommand( ent-g_entities, "print \"Unknown command at intermission\n\"" );
 		return;
 	}
 

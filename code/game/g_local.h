@@ -304,6 +304,8 @@ struct gclient_s {
 	gentity_t	*hook;				// grapple hook if out
 
 	int			switchTeamTime;		// time the player switched teams
+	int			chatWindowStart;
+	int			chatWindowCount;
 
 	// timeResidual is used to handle events that happen every second
 	// like health / armor countdowns and regeneration
