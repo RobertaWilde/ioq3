@@ -157,6 +157,9 @@ demo through a file.
 =============================================================================
 */
 
+struct demo_codec_writer_s;
+struct demo_codec_reader_s;
+
 #define MAX_TIMEDEMO_DURATIONS	4096
 
 typedef struct {
@@ -220,6 +223,8 @@ typedef struct {
 	qboolean	demowaiting;	// don't record until a non-delta message is received
 	qboolean	firstDemoFrameSkipped;
 	fileHandle_t	demofile;
+	struct demo_codec_writer_s	*demoWriter;
+	struct demo_codec_reader_s	*demoReader;
 
 	int			timeDemoFrames;		// counter of rendered frames
 	int			timeDemoStart;		// cls.realtime before first frame

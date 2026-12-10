@@ -22,6 +22,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // cl_main.c  -- client main loop
 
 #include "client.h"
+#include "../qcommon/demo_codec.h"
 #include <limits.h>
 
 #include "../sys/sys_local.h"
@@ -78,6 +79,8 @@ cvar_t	*cl_autoRecordDemo;
 cvar_t	*cl_aviFrameRate;
 cvar_t	*cl_aviMotionJpeg;
 cvar_t	*cl_forceavidemo;
+cvar_t	*cl_demoCompression;
+cvar_t	*cl_demoCompressionLevel;
 
 cvar_t	*cl_freelook;
 cvar_t	*cl_sensitivity;
@@ -614,18 +617,53 @@ Dumps the current net message, prefixed by the length
 ====================
 */
 
+static int CL_DemoCodecReadCallback( void *buffer, int size, void *userData ) {
+	fileHandle_t file = (fileHandle_t)(uintptr_t)userData;
+	return FS_Read( buffer, size, file );
+}
+
+static int CL_DemoCodecWriteCallback( const void *buffer, int size, void *userData ) {
+	fileHandle_t file = (fileHandle_t)(uintptr_t)userData;
+	return FS_Write( buffer, size, file );
+}
+
+static void CL_DemoWriteBytes( const void *buffer, int length ) {
+	if ( clc.demoWriter ) {
+		if ( DemoCodec_WriterWrite( clc.demoWriter, buffer, (size_t)length ) != 0 ) {
+			Com_Error( ERR_DROP, "Failed to write compressed demo" );
+		}
+	} else if ( FS_Write( buffer, length, clc.demofile ) != length ) {
+		Com_Error( ERR_DROP, "Failed to write demo" );
+	}
+}
+
+static int CL_DemoReadBytes( void *buffer, int length ) {
+	if ( clc.demoReader ) {
+		int result = DemoCodec_ReaderRead( clc.demoReader, buffer, (size_t)length );
+		const char *error = DemoCodec_ReaderError( clc.demoReader );
+
+		if ( result < 0 || error != NULL ) {
+			Com_Error( ERR_DROP, "Corrupt compressed demo: %s",
+				error ? error : "decode failed" );
+		}
+		return result;
+	}
+
+	return FS_Read( buffer, length, clc.demofile );
+}
+
 void CL_WriteDemoMessage ( msg_t *msg, int headerBytes ) {
 	int		len, swlen;
 
 	// write the packet sequence
 	len = clc.serverMessageSequence;
 	swlen = LittleLong( len );
-	FS_Write (&swlen, 4, clc.demofile);
+	CL_DemoWriteBytes( &swlen, 4 );
 	// skip the packet sequencing information
 	len = msg->cursize - headerBytes;
 	swlen = LittleLong(len);
-	FS_Write (&swlen, 4, clc.demofile);
-	FS_Write ( msg->data + headerBytes, len, clc.demofile );
+	CL_DemoWriteBytes( &swlen, 4 );
+	CL_DemoWriteBytes( msg->data + headerBytes, len );
 }
 
 
@@ -646,8 +684,14 @@ void CL_StopRecord_f( void ) {
 
 	// finish up
 	len = -1;
-	FS_Write (&len, 4, clc.demofile);
-	FS_Write (&len, 4, clc.demofile);
+	CL_DemoWriteBytes( &len, 4 );
+	CL_DemoWriteBytes( &len, 4 );
+	if ( clc.demoWriter ) {
+		if ( DemoCodec_WriterClose( clc.demoWriter ) != 0 ) {
+			Com_Printf( S_COLOR_RED "ERROR: failed to finalize compressed demo\n" );
+		}
+		clc.demoWriter = NULL;
+	}
 	FS_FCloseFile (clc.demofile);
 	clc.demofile = 0;
 	clc.demorecording = qfalse;
@@ -697,6 +741,7 @@ void CL_Record_f( void ) {
 	entityState_t	*ent;
 	entityState_t	nullstate;
 	char		*s;
+	demo_io_t	demoIO;
 
 	if ( Cmd_Argc() > 2 ) {
 		Com_Printf ("record <demoname>\n");
@@ -759,6 +804,22 @@ void CL_Record_f( void ) {
 		Com_Printf ("ERROR: couldn't open.\n");
 		return;
 	}
+
+	if ( cl_demoCompression->integer ) {
+		demoIO.read = NULL;
+		demoIO.write = CL_DemoCodecWriteCallback;
+		demoIO.user_data = (void *)(uintptr_t)clc.demofile;
+		clc.demoWriter = DemoCodec_WriterOpen( &demoIO,
+			DEMO_CODEC_DEFAULT_BLOCK_SIZE,
+			cl_demoCompressionLevel->integer );
+		if ( !clc.demoWriter ) {
+			Com_Printf( S_COLOR_RED "ERROR: couldn't open compressed demo codec.\n" );
+			FS_FCloseFile( clc.demofile );
+			clc.demofile = 0;
+			return;
+		}
+		Com_Printf( "Recording losslessly compressed demo to %s.\n", name );
+	}
 	clc.demorecording = qtrue;
 	if (Cvar_VariableValue("ui_recordSPDemo")) {
 	  clc.spDemoRecording = qtrue;
@@ -817,11 +878,11 @@ void CL_Record_f( void ) {
 
 	// write it to the demo file
 	len = LittleLong( clc.serverMessageSequence - 1 );
-	FS_Write (&len, 4, clc.demofile);
+	CL_DemoWriteBytes( &len, 4 );
 
 	len = LittleLong (buf.cursize);
-	FS_Write (&len, 4, clc.demofile);
-	FS_Write (buf.data, buf.cursize, clc.demofile);
+	CL_DemoWriteBytes( &len, 4 );
+	CL_DemoWriteBytes( buf.data, buf.cursize );
 
 	// the rest of the demo file will be copied from net messages
 }
@@ -948,7 +1009,7 @@ void CL_ReadDemoMessage( void ) {
 	}
 
 	// get the sequence number
-	r = FS_Read( &s, 4, clc.demofile);
+	r = CL_DemoReadBytes( &s, 4 );
 	if ( r != 4 ) {
 		CL_DemoCompleted ();
 		return;
@@ -959,7 +1020,7 @@ void CL_ReadDemoMessage( void ) {
 	MSG_Init( &buf, bufData, sizeof( bufData ) );
 
 	// get the length
-	r = FS_Read (&buf.cursize, 4, clc.demofile);
+	r = CL_DemoReadBytes( &buf.cursize, 4 );
 	if ( r != 4 ) {
 		CL_DemoCompleted ();
 		return;
@@ -972,7 +1033,7 @@ void CL_ReadDemoMessage( void ) {
 	if ( buf.cursize > buf.maxsize ) {
 		Com_Error (ERR_DROP, "CL_ReadDemoMessage: demoMsglen > MAX_MSGLEN");
 	}
-	r = FS_Read( buf.data, buf.cursize, clc.demofile );
+	r = CL_DemoReadBytes( buf.data, buf.cursize );
 	if ( r != buf.cursize ) {
 		Com_Printf( "Demo file was truncated.\n");
 		CL_DemoCompleted ();
@@ -1077,6 +1138,7 @@ void CL_PlayDemo_f( void ) {
 	char		*ext_test;
 	int			protocol, i;
 	char		retry[MAX_OSPATH];
+	demo_io_t	demoIO;
 
 	if (Cmd_Argc() != 2) {
 		Com_Printf ("demo <demoname>\n");
@@ -1135,6 +1197,21 @@ void CL_PlayDemo_f( void ) {
 	if (!clc.demofile) {
 		Com_Error( ERR_DROP, "couldn't open %s", name);
 		return;
+	}
+
+	demoIO.read = CL_DemoCodecReadCallback;
+	demoIO.write = NULL;
+	demoIO.user_data = (void *)(uintptr_t)clc.demofile;
+	clc.demoReader = DemoCodec_ReaderOpen( &demoIO );
+	if ( !clc.demoReader ) {
+		Com_Error( ERR_DROP, "couldn't allocate demo decoder" );
+	}
+	if ( DemoCodec_ReaderError( clc.demoReader ) != NULL ) {
+		Com_Error( ERR_DROP, "Invalid compressed demo %s: %s",
+			name, DemoCodec_ReaderError( clc.demoReader ) );
+	}
+	if ( DemoCodec_ReaderIsCompressed( clc.demoReader ) ) {
+		Com_Printf( "Playing losslessly compressed demo: %s\n", name );
 	}
 	Q_strncpyz( clc.demoName, arg, sizeof( clc.demoName ) );
 
@@ -1423,6 +1500,15 @@ void CL_Disconnect( qboolean showMainMenu ) {
 	}
 	Cmd_RemoveCommand ("voip");
 #endif
+
+	if ( clc.demoReader ) {
+		DemoCodec_ReaderClose( clc.demoReader );
+		clc.demoReader = NULL;
+	}
+	if ( clc.demoWriter ) {
+		DemoCodec_WriterFree( clc.demoWriter );
+		clc.demoWriter = NULL;
+	}
 
 	if ( clc.demofile ) {
 		FS_FCloseFile( clc.demofile );
@@ -3582,6 +3668,9 @@ void CL_Init( void ) {
 	cl_aviFrameRate = Cvar_Get ("cl_aviFrameRate", "25", CVAR_ARCHIVE);
 	cl_aviMotionJpeg = Cvar_Get ("cl_aviMotionJpeg", "1", CVAR_ARCHIVE);
 	cl_forceavidemo = Cvar_Get ("cl_forceavidemo", "0", 0);
+	cl_demoCompression = Cvar_Get ("cl_demoCompression", "1", CVAR_ARCHIVE);
+	cl_demoCompressionLevel = Cvar_Get ("cl_demoCompressionLevel", "6", CVAR_ARCHIVE);
+	Cvar_CheckRange( cl_demoCompressionLevel, 0, 9, qtrue );
 
 	rconAddress = Cvar_Get ("rconAddress", "", 0);
 

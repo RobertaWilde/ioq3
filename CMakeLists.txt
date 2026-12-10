@@ -103,5 +103,8 @@ include(client)
 include(basegame)
 include(missionpack)
 
+include(demo_tools)
+include(tests)
+
 include(post_configure)
 include(installer)

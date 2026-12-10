@@ -241,6 +241,8 @@ the above locations, if desired.
   cl_autoRecordDemo                 - record a new demo on each map change
   cl_aviFrameRate                   - the framerate to use when capturing video
   cl_aviMotionJpeg                  - use the mjpeg codec when capturing video
+  cl_demoCompression                - write losslessly compressed demo containers
+  cl_demoCompressionLevel           - LZ77 hash strength for compressed demos
   cl_guidServerUniq                 - makes cl_guid unique for each server
   cl_cURLLib                        - filename of cURL library to load (non-Windows)
   cl_consoleKeys                    - space delimited list of key names or
@@ -406,6 +408,9 @@ the above locations, if desired.
   r_mode -2                         - This new video mode automatically uses the
                                       desktop resolution.
 ```
+
+Lossless compressed demo containers and the `q3demopack` conversion/benchmark
+tool are documented in `docs/demo-compression.md`.
 
 ## New commands
 
