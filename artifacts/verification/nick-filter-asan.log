@@ -1,0 +1,18 @@
+NickFilter test suite
+header limits: max_chars=32 max_input_bytes=128 skeleton_cap=129 rule_limit=8192
+TestTablesAndMemory
+  rule table footprint: 2836 bytes (hard limit 8192)
+TestFullWidthHalfWidth
+TestHomoglyphs
+TestZeroWidth
+TestControlChars
+TestOverlong
+TestInvalidUtf8
+TestApiBounds
+TestFuzzRobustness (50000 random adversarial byte strings)
+TestLoginPipeline
+TestConcurrency1000 (1000 threads x 32 rounds x 49 inputs)
+  concurrent judgments completed, mismatches=0
+
+252437 checks, 0 failures
+ALL NICKFILTER TESTS PASSED

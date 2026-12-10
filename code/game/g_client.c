@@ -21,6 +21,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 //
 #include "g_local.h"
+#include "../qcommon/nick_filter.h"
 
 // g_client.c -- client functions that don't happen every frame
 
@@ -688,6 +689,44 @@ static void ClientCleanName(const char *in, char *out, int outSize)
 		Q_strncpyz(out, "UnnamedPlayer", outSize );
 }
 
+/*
+============
+ClientSanitizeName
+
+Login / userinfo entry point for nicknames. The NickFilter component performs
+strict UTF-8 validation, full-width/half-width and homoglyph folding,
+zero-width/control detection, the codepoint length limit and protected-name
+matching. A rejected nickname is observable in the server log and to the
+client and is replaced by the engine placeholder, so the spoofed name never
+reaches client->pers.netname or the rankings. Accepted names go through the
+legacy color-aware cleaner unchanged.
+============
+*/
+static void ClientSanitizeName( const char *in, char *out, int outSize,
+	int clientNum )
+{
+	nick_result_t nick;
+	nick_verdict_t verdict;
+
+	if ( !in || !out || outSize < 1 ) {
+		return;
+	}
+
+	verdict = NickFilter_CheckName( in, &nick );
+	if ( verdict != NICK_VERDICT_ACCEPT ) {
+		G_LogPrintf( "NickFilter: rejected client %i name: verdict=%s flags=0x%x rule=%s\n",
+			clientNum, NickFilter_VerdictString( verdict ), nick.flags,
+			nick.matched_rule[0] != '\0' ? nick.matched_rule : "-" );
+		trap_SendServerCommand( clientNum,
+			va( "print \"Nickname rejected by the name filter (%s). Using placeholder name.\n\"",
+				NickFilter_VerdictString( verdict ) ) );
+		Q_strncpyz( out, "UnnamedPlayer", outSize );
+		return;
+	}
+
+	ClientCleanName( in, out, outSize );
+}
+
 
 /*
 ===========
@@ -737,7 +776,8 @@ void ClientUserinfoChanged( int clientNum ) {
 	// set name
 	Q_strncpyz ( oldname, client->pers.netname, sizeof( oldname ) );
 	s = Info_ValueForKey (userinfo, "name");
-	ClientCleanName( s, client->pers.netname, sizeof(client->pers.netname) );
+	ClientSanitizeName( s, client->pers.netname, sizeof(client->pers.netname),
+		clientNum );
 
 	if ( client->sess.sessionTeam == TEAM_SPECTATOR ) {
 		if ( client->sess.spectatorState == SPECTATOR_SCOREBOARD ) {

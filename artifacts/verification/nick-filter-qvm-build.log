@@ -1,0 +1,6 @@
+[1/38] Performing build step for 'qvm_tools'
+ninja: no work to do.
+[2/5] No install step for 'qvm_tools'
+[3/5] Completed 'qvm_tools'
+[4/5] Building C object qvm.dir/qagameqvm_baseq3/nick_filter.asm
+[5/5] Linking C QVM library Release/baseq3/vm/qagame.qvm

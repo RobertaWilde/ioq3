@@ -1,0 +1,7 @@
+[1/4] Building C object tests/CMakeFiles/nick_filter_test.dir/client_clean_name_baseline.c.o
+[2/4] Building C object tests/CMakeFiles/nick_filter_test.dir/__/code/qcommon/nick_filter.c.o
+[3/4] Building C object tests/CMakeFiles/nick_filter_test.dir/nick_filter_test.c.o
+[4/4] Linking C executable tests/nick_filter_test
+ninja: no work to do.
+[1/2] Building C object tests/CMakeFiles/nick_filter_test.dir/__/code/qcommon/nick_filter.c.o
+[2/2] Linking C executable tests/nick_filter_test

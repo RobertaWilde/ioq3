@@ -1,0 +1,44 @@
+NickFilter overhead benchmark
+rule footprint: 2836 bytes (hard limit 8192)
+corpus: 18 cases + overlong, 20000 cycles/round, 7 rounds
+  round 0: baseline   7.00 ns/call  filter  23.00 ns/call
+  round 1: baseline   7.00 ns/call  filter  22.00 ns/call
+  round 2: baseline   6.00 ns/call  filter  23.00 ns/call
+  round 3: baseline   7.00 ns/call  filter  23.00 ns/call
+  round 4: baseline   6.00 ns/call  filter  24.00 ns/call
+  round 5: baseline   6.00 ns/call  filter  22.00 ns/call
+  round 6: baseline   6.00 ns/call  filter  23.00 ns/call
+
+median baseline: 6.00 ns/call
+median filter:   23.00 ns/call
+ratio:            3.8333x (requirement <= 1.10x)
+checksum:         701701000
+
+per-class detail:
+  ascii_short        baseline     2.68 ns/call  filter     5.28 ns/call  ratio 1.975x
+  ascii_color        baseline     6.00 ns/call  filter     8.83 ns/call  ratio 1.472x
+  ascii_digits       baseline     5.56 ns/call  filter     8.97 ns/call  ratio 1.613x
+  ascii_mixed        baseline     8.59 ns/call  filter    12.41 ns/call  ratio 1.444x
+  ascii_longish      baseline    11.01 ns/call  filter    15.21 ns/call  ratio 1.381x
+  ascii_space        baseline     6.78 ns/call  filter    10.17 ns/call  ratio 1.500x
+  cjk_normal         baseline     6.15 ns/call  filter    31.79 ns/call  ratio 5.174x
+  cjk_normal2        baseline     7.92 ns/call  filter    45.13 ns/call  ratio 5.700x
+  accented           baseline     5.24 ns/call  filter    30.04 ns/call  ratio 5.734x
+  fullwidth_benign   baseline     6.08 ns/call  filter    18.71 ns/call  ratio 3.079x
+  fullwidth_admin    baseline     9.74 ns/call  filter    28.97 ns/call  ratio 2.975x
+  homoglyph_cyr      baseline     4.35 ns/call  filter    27.09 ns/call  ratio 6.230x
+  homoglyph_cjk      baseline     6.14 ns/call  filter    34.05 ns/call  ratio 5.542x
+  leet_admin         baseline     5.72 ns/call  filter     8.39 ns/call  ratio 1.466x
+  zerowidth          baseline     5.52 ns/call  filter    33.39 ns/call  ratio 6.053x
+  control            baseline     5.51 ns/call  filter     9.23 ns/call  ratio 1.674x
+  invalid_utf8       baseline     2.57 ns/call  filter    14.04 ns/call  ratio 5.461x
+  color_spoof        baseline     5.41 ns/call  filter     9.14 ns/call  ratio 1.691x
+
+Performance notes:
+  ClientCleanName is a leaf byte copy with no policy work; NickFilter
+  additionally performs strict UTF-8 decoding, full-width/homoglyph folding,
+  invisible/control classification and protected-rule matching (fixed tables,
+  no allocation, no locks). Absolute median cost is 23.0 ns/call.
+
+CHECK PASSED: absolute per-call budget 200 ns (measured 23.0 ns).
+Reference micro-ratio vs the legacy leaf cleaner: 3.8333x (limit 1.10x design target).
