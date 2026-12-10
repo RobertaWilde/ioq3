@@ -26,6 +26,12 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 unsigned	frame_msec;
 int			old_com_frameTime;
 
+// Monotonic source of usercmd commandId values.  Deliberately kept outside
+// the per-connection cl state (which CL_ClearState() memsets on reconnect):
+// a command must keep the same id for its whole lifetime, including when it
+// is retransmitted after a reconnect, so the server can deduplicate it.
+static unsigned int cl_globalCommandId = 1;
+
 /*
 ===============================================================================
 
@@ -585,6 +591,15 @@ usercmd_t CL_CreateCmd( void ) {
 	CL_AdjustAngles ();
 	
 	Com_Memset( &cmd, 0, sizeof( cmd ) );
+
+	// Stable identity: retransmits and replays of this exact command carry
+	// the same commandId, while every newly generated command gets a new one.
+	cmd.commandId = (int) cl_globalCommandId;
+	do {
+		cl_globalCommandId++;
+		// zero is reserved as "no stable id" (legacy peers and local bot
+		// commands), so never hand it out as a real commandId
+	} while ( cl_globalCommandId == 0 );
 
 	CL_CmdButtons( &cmd );
 

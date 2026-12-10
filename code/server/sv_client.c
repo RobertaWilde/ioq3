@@ -1763,6 +1763,8 @@ static void SV_UserMove( client_t *cl, msg_t *msg, qboolean delta ) {
 	// of ones we have previously received, but the servertimes
 	// in the commands will cause them to be immediately discarded
 	for ( i =  0 ; i < cmdCount ; i++ ) {
+		idmVerdict_t	verdict;
+
 		// if this is a cmd from before a map_restart ignore it
 		if ( cmds[i].serverTime > cmds[cmdCount-1].serverTime ) {
 			continue;
@@ -1771,12 +1773,41 @@ static void SV_UserMove( client_t *cl, msg_t *msg, qboolean delta ) {
 		//if ( cmds[i].serverTime > svs.time + 3000 ) {
 		//	continue;
 		//}
-		// don't execute if this is an old cmd which is already executed
-		// these old cmds are included when cl_packetdup > 0
-		if ( cmds[i].serverTime <= cl->lastUsercmd.serverTime ) {
+		// Legacy peers (older clients, or locally generated bot commands)
+		// never set commandId.  Keep the original serverTime-based guard for
+		// them so behaviour is unchanged on a mixed-version network.
+		if ( cmds[i].commandId == 0 ) {
+			if ( cmds[i].serverTime <= cl->lastUsercmd.serverTime ) {
+				continue;
+			}
+			SV_ClientThink( cl, &cmds[ i ] );
 			continue;
 		}
-		SV_ClientThink (cl, &cmds[ i ]);
+
+		// Stable identity check: packet duplication, cl_packetdup retransmits
+		// and post-reconnect replays all carry the same commandId and are
+		// executed at most once.  Stale commands that aged out of the window
+		// are discarded rather than re-executed (which would double-fire).
+		// A duplicate that arrives after newer commands already took effect is
+		// rejected here and cannot re-enter the game logic, so the applied
+		// command order is never disturbed.
+		verdict = IDM_Classify( &cl->cmdWindow, (unsigned int) cmds[i].commandId );
+		if ( verdict == IDM_DUPLICATE || verdict == IDM_STALE ) {
+			continue;
+		}
+
+		SV_ClientThink( cl, &cmds[ i ] );
+
+		// Mark the command as applied only after it ran.  A duplicate arriving
+		// later is answered from this record instead of being executed again,
+		// so the same input always yields the same outcome.
+		if ( cl->state == CS_ACTIVE ) {
+			idmResult_t applied;
+
+			applied.commandTime = cmds[i].serverTime;
+			applied.applied = 1;
+			IDM_Record( &cl->cmdWindow, (unsigned int) cmds[i].commandId, &applied );
+		}
 	}
 }
 

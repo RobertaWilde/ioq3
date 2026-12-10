@@ -644,6 +644,16 @@ void MSG_WriteDeltaUsercmdKey( msg_t *msg, int key, usercmd_t *from, usercmd_t *
 		MSG_WriteBits( msg, 0, 1 );
 		MSG_WriteBits( msg, to->serverTime, 32 );
 	}
+	// commandId advances by one per generated command, so it compresses
+	// exactly like serverTime and stays identical on retransmits
+	if ( to->commandId - from->commandId > 0 &&
+		to->commandId - from->commandId < 256 ) {
+		MSG_WriteBits( msg, 1, 1 );
+		MSG_WriteBits( msg, to->commandId - from->commandId, 8 );
+	} else {
+		MSG_WriteBits( msg, 0, 1 );
+		MSG_WriteBits( msg, to->commandId, 32 );
+	}
 	if (from->angles[0] == to->angles[0] &&
 		from->angles[1] == to->angles[1] &&
 		from->angles[2] == to->angles[2] &&
@@ -679,6 +689,11 @@ void MSG_ReadDeltaUsercmdKey( msg_t *msg, int key, usercmd_t *from, usercmd_t *t
 		to->serverTime = from->serverTime + MSG_ReadBits( msg, 8 );
 	} else {
 		to->serverTime = MSG_ReadBits( msg, 32 );
+	}
+	if ( MSG_ReadBits( msg, 1 ) ) {
+		to->commandId = from->commandId + MSG_ReadBits( msg, 8 );
+	} else {
+		to->commandId = MSG_ReadBits( msg, 32 );
 	}
 	if ( MSG_ReadBits( msg, 1 ) ) {
 		key ^= to->serverTime;

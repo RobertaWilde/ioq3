@@ -1035,7 +1035,17 @@ void ClientThink( int clientNum ) {
 	ent->client->lastCmdTime = level.time;
 
 	if ( !(ent->r.svFlags & SVF_BOT) && !g_synchronousClients.integer ) {
+		// Idempotency backstop: the engine already filters duplicates by
+		// commandId, but never let the same command run twice here either,
+		// otherwise a replayed fire command would call FireWeapon() again
+		// and produce a second bullet.  commandId == 0 means a legacy peer
+		// or a bot, which has no stable id and keeps its old behaviour.
+		if ( ent->client->pers.cmd.commandId != 0 &&
+			ent->client->pers.cmd.commandId == ent->client->lastCommandId ) {
+			return;
+		}
 		ClientThink_real( ent );
+		ent->client->lastCommandId = ent->client->pers.cmd.commandId;
 	}
 }
 

@@ -1237,6 +1237,9 @@ typedef struct playerState_s {
 // usercmd_t is sent to the server each client frame
 typedef struct usercmd_s {
 	int				serverTime;
+	int				commandId;			// stable id assigned when the command is
+										// created; identical on every retransmit
+										// and replay, used for idempotent delivery
 	int				angles[3];
 	int 			buttons;
 	byte			weapon;           // weapon 
