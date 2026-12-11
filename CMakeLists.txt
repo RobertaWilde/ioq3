@@ -105,3 +105,9 @@ include(missionpack)
 
 include(post_configure)
 include(installer)
+
+option(BUILD_AC_EVIDENCE_TESTS "Build anti-cheat evidence chain tests" ON)
+if(BUILD_AC_EVIDENCE_TESTS)
+    enable_testing()
+    add_subdirectory(code/anticheat)
+endif()
