@@ -1035,7 +1035,15 @@ void ClientThink( int clientNum ) {
 	ent->client->lastCmdTime = level.time;
 
 	if ( !(ent->r.svFlags & SVF_BOT) && !g_synchronousClients.integer ) {
+		// Engine-level delivery already rejects duplicates by commandId.
+		// Keep the same guard in the game module so a replayed fire command
+		// can never call FireWeapon() a second time.
+		if ( ent->client->pers.cmd.commandId != 0 &&
+			ent->client->pers.cmd.commandId == ent->client->lastCommandId ) {
+			return;
+		}
 		ClientThink_real( ent );
+		ent->client->lastCommandId = ent->client->pers.cmd.commandId;
 	}
 }
 

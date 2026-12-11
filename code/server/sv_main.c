@@ -970,6 +970,12 @@ static void SV_CheckTimeouts( void ) {
 		&& cl->lastPacketTime < zombiepoint) {
 			// using the client id cause the cl->name is empty at this point
 			Com_DPrintf( "Going from CS_ZOMBIE to CS_FREE for client %d\n", i );
+			IDM_Clear( &cl->cmdWindow );
+			cl->lastAppliedCommandId = 0;
+			cl->reorderedCount = 0;
+			cl->reorderedFirstTime = 0;
+			cl->commandIdInitialized = qfalse;
+			cl->netSession = 0;
 			cl->state = CS_FREE;	// can now be reused
 			continue;
 		}
@@ -978,6 +984,12 @@ static void SV_CheckTimeouts( void ) {
 			// cause a timeout
 			if ( ++cl->timeoutCount > 5 ) {
 				SV_DropClient (cl, "timed out"); 
+				IDM_Clear( &cl->cmdWindow );
+				cl->lastAppliedCommandId = 0;
+				cl->reorderedCount = 0;
+				cl->reorderedFirstTime = 0;
+				cl->commandIdInitialized = qfalse;
+				cl->netSession = 0;
 				cl->state = CS_FREE;	// don't bother with zombie state
 			}
 		} else {

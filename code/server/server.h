@@ -23,6 +23,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "../qcommon/q_shared.h"
 #include "../qcommon/qcommon.h"
+#include "../qcommon/q_idempotent.h"
 #include "../game/g_public.h"
 #include "../game/bg_public.h"
 
@@ -32,6 +33,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 										// GAME BOTH REFERENCE !!!
 
 #define	MAX_ENT_CLUSTERS	16
+#define	MAX_REORDERED_USERCMDS	64
 
 #ifdef USE_VOIP
 #define VOIP_QUEUE_LENGTH 64
@@ -144,6 +146,13 @@ typedef struct client_s {
 	int				challenge;
 
 	usercmd_t		lastUsercmd;
+	idempotentWindow_t	cmdWindow;			// idempotent delivery of usercmd_t values
+	int				lastAppliedCommandId;
+	usercmd_t		reorderedCmds[MAX_REORDERED_USERCMDS];
+	int				reorderedCount;
+	int				reorderedFirstTime;
+	qboolean		commandIdInitialized;
+	unsigned int	netSession;			// stable client token across reconnects
 	int				lastMessageNum;		// for delta compression
 	int				lastClientCommand;	// reliable client message sequence
 	char			lastClientCommandString[MAX_STRING_CHARS];

@@ -637,12 +637,30 @@ MSG_WriteDeltaUsercmdKey
 =====================
 */
 void MSG_WriteDeltaUsercmdKey( msg_t *msg, int key, usercmd_t *from, usercmd_t *to ) {
+	unsigned int commandDelta;
+
 	if ( to->serverTime - from->serverTime < 256 ) {
 		MSG_WriteBits( msg, 1, 1 );
 		MSG_WriteBits( msg, to->serverTime - from->serverTime, 8 );
 	} else {
 		MSG_WriteBits( msg, 0, 1 );
 		MSG_WriteBits( msg, to->serverTime, 32 );
+	}
+	// commandId normally advances by one inside a packet.  The one-bit
+	// "+1" form keeps the steady-state cost at a single bit per usercmd;
+	// wider deltas cover a reconnect replay without resetting identity.
+	commandDelta = (unsigned int)to->commandId - (unsigned int)from->commandId;
+	if ( commandDelta == 1 ) {
+		MSG_WriteBits( msg, 1, 1 );
+	} else {
+		MSG_WriteBits( msg, 0, 1 );
+		if ( commandDelta < 65536 ) {
+			MSG_WriteBits( msg, 1, 1 );
+			MSG_WriteBits( msg, (int)commandDelta, 16 );
+		} else {
+			MSG_WriteBits( msg, 0, 1 );
+			MSG_WriteBits( msg, to->commandId, 32 );
+		}
 	}
 	if (from->angles[0] == to->angles[0] &&
 		from->angles[1] == to->angles[1] &&
@@ -679,6 +697,14 @@ void MSG_ReadDeltaUsercmdKey( msg_t *msg, int key, usercmd_t *from, usercmd_t *t
 		to->serverTime = from->serverTime + MSG_ReadBits( msg, 8 );
 	} else {
 		to->serverTime = MSG_ReadBits( msg, 32 );
+	}
+	if ( MSG_ReadBits( msg, 1 ) ) {
+		to->commandId = (int)( (unsigned int)from->commandId + 1u );
+	} else if ( MSG_ReadBits( msg, 1 ) ) {
+		to->commandId = (int)( (unsigned int)from->commandId +
+			(unsigned int)MSG_ReadBits( msg, 16 ) );
+	} else {
+		to->commandId = MSG_ReadBits( msg, 32 );
 	}
 	if ( MSG_ReadBits( msg, 1 ) ) {
 		key ^= to->serverTime;

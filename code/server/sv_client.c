@@ -334,6 +334,15 @@ void SV_DirectConnect( netadr_t from ) {
 	intptr_t		denied;
 	int			count;
 	char		*ip;
+	unsigned int	netSession;
+	idempotentWindow_t savedWindow;
+	usercmd_t		savedLastUsercmd;
+	usercmd_t		savedReorder[MAX_REORDERED_USERCMDS];
+	int			savedAppliedCommandId = 0;
+	int			savedReorderCount = 0;
+	int			savedReorderFirstTime = 0;
+	qboolean		savedCommandIdInitialized = qfalse;
+	qboolean		canResume = qfalse;
 #ifdef LEGACY_PROTOCOL
 	qboolean	compat = qfalse;
 #endif
@@ -368,6 +377,7 @@ void SV_DirectConnect( netadr_t from ) {
 
 	challenge = atoi( Info_ValueForKey( userinfo, "challenge" ) );
 	qport = atoi( Info_ValueForKey( userinfo, "qport" ) );
+	netSession = (unsigned int)strtoul( Info_ValueForKey( userinfo, "netsession" ), NULL, 10 );
 
 	// quick reject
 	for (i=0,cl=svs.clients ; i < sv_maxclients->integer ; i++,cl++) {
@@ -536,7 +546,33 @@ gotnewcl:
 	// build a new connection
 	// accept the new client
 	// this is the only place a client_t is ever initialized
+	if ( newcl != &temp && netSession != 0 && newcl->netSession == netSession ) {
+		savedWindow = newcl->cmdWindow;
+		savedLastUsercmd = newcl->lastUsercmd;
+		savedAppliedCommandId = newcl->lastAppliedCommandId;
+		savedReorderCount = newcl->reorderedCount;
+		savedReorderFirstTime = newcl->reorderedFirstTime;
+		savedCommandIdInitialized = newcl->commandIdInitialized;
+		if ( savedReorderCount > 0 ) {
+			Com_Memcpy( savedReorder, newcl->reorderedCmds,
+				sizeof( savedReorder[0] ) * (size_t)savedReorderCount );
+		}
+		canResume = qtrue;
+	}
 	*newcl = temp;
+	newcl->netSession = netSession;
+	if ( canResume ) {
+		newcl->cmdWindow = savedWindow;
+		newcl->lastUsercmd = savedLastUsercmd;
+		newcl->lastAppliedCommandId = savedAppliedCommandId;
+		newcl->reorderedCount = savedReorderCount;
+		newcl->reorderedFirstTime = savedReorderFirstTime;
+		newcl->commandIdInitialized = savedCommandIdInitialized;
+		if ( savedReorderCount > 0 ) {
+			Com_Memcpy( newcl->reorderedCmds, savedReorder,
+				sizeof( savedReorder[0] ) * (size_t)savedReorderCount );
+		}
+	}
 	clientNum = newcl - svs.clients;
 	ent = SV_GentityNum( clientNum );
 	newcl->gentity = ent;
@@ -1672,6 +1708,104 @@ void SV_ClientThink (client_t *cl, usercmd_t *cmd) {
 	VM_Call( gvm, GAME_CLIENT_THINK, cl - svs.clients );
 }
 
+static qboolean SV_CommandIdNewer( unsigned int newer, unsigned int older ) {
+	return (int)( newer - older ) > 0;
+}
+
+static void SV_ApplyUserCommand( client_t *cl, const usercmd_t *cmd ) {
+	usercmd_t copy = *cmd;
+
+	SV_ClientThink( cl, &copy );
+	if ( cl->state == CS_ACTIVE ) {
+		idmResult_t applied;
+
+		applied.commandTime = cmd->serverTime;
+		applied.applied = 1;
+		IDM_Record( &cl->cmdWindow, (unsigned int)cmd->commandId, &applied );
+		cl->lastAppliedCommandId = cmd->commandId;
+	}
+}
+
+static int SV_ReorderIndex( const client_t *cl, unsigned int commandId ) {
+	int i;
+
+	for ( i = 0; i < cl->reorderedCount; i++ ) {
+		if ( (unsigned int)cl->reorderedCmds[i].commandId == commandId ) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+static void SV_ReorderRemove( client_t *cl, int index ) {
+	if ( index < 0 || index >= cl->reorderedCount ) {
+		return;
+	}
+	if ( index + 1 < cl->reorderedCount ) {
+		memmove( &cl->reorderedCmds[index], &cl->reorderedCmds[index + 1],
+			sizeof( cl->reorderedCmds[0] ) * (size_t)( cl->reorderedCount - index - 1 ) );
+	}
+	cl->reorderedCount--;
+}
+
+static void SV_DrainReorderedCommands( client_t *cl ) {
+	for ( ;; ) {
+		unsigned int next = (unsigned int)cl->lastAppliedCommandId + 1u;
+		int index = SV_ReorderIndex( cl, next );
+		usercmd_t cmd;
+
+		if ( index < 0 ) {
+			break;
+		}
+		cmd = cl->reorderedCmds[index];
+		SV_ReorderRemove( cl, index );
+		SV_ApplyUserCommand( cl, &cmd );
+	}
+}
+
+static void SV_ReorderCommand( client_t *cl, const usercmd_t *cmd ) {
+	int i;
+
+	if ( SV_ReorderIndex( cl, (unsigned int)cmd->commandId ) >= 0 ) {
+		return;
+	}
+	if ( cl->reorderedCount >= MAX_REORDERED_USERCMDS ) {
+		// The client still retransmits unacknowledged commands.  Drop this
+		// copy rather than growing state without bound; the timed gap break
+		// below keeps the socket from stalling forever.
+		return;
+	}
+	if ( cl->reorderedCount == 0 ) {
+		cl->reorderedFirstTime = svs.time;
+	}
+	for ( i = 0; i < cl->reorderedCount; i++ ) {
+		if ( SV_CommandIdNewer( (unsigned int)cl->reorderedCmds[i].commandId,
+			(unsigned int)cmd->commandId ) ) {
+			break;
+		}
+	}
+	if ( i < cl->reorderedCount ) {
+		memmove( &cl->reorderedCmds[i + 1], &cl->reorderedCmds[i],
+			sizeof( cl->reorderedCmds[0] ) * (size_t)( cl->reorderedCount - i ) );
+	}
+	cl->reorderedCmds[i] = *cmd;
+	cl->reorderedCount++;
+}
+
+static void SV_BreakReorderGap( client_t *cl ) {
+	while ( cl->reorderedCount > 0 ) {
+		usercmd_t cmd = cl->reorderedCmds[0];
+
+		SV_ReorderRemove( cl, 0 );
+		cl->lastAppliedCommandId = cmd.commandId - 1;
+		SV_ApplyUserCommand( cl, &cmd );
+		SV_DrainReorderedCommands( cl );
+		if ( cl->state != CS_ACTIVE ) {
+			break;
+		}
+	}
+}
+
 /*
 ==================
 SV_UserMove
@@ -1763,6 +1897,9 @@ static void SV_UserMove( client_t *cl, msg_t *msg, qboolean delta ) {
 	// of ones we have previously received, but the servertimes
 	// in the commands will cause them to be immediately discarded
 	for ( i =  0 ; i < cmdCount ; i++ ) {
+		idmVerdict_t	verdict;
+		unsigned int	commandId;
+
 		// if this is a cmd from before a map_restart ignore it
 		if ( cmds[i].serverTime > cmds[cmdCount-1].serverTime ) {
 			continue;
@@ -1771,12 +1908,51 @@ static void SV_UserMove( client_t *cl, msg_t *msg, qboolean delta ) {
 		//if ( cmds[i].serverTime > svs.time + 3000 ) {
 		//	continue;
 		//}
-		// don't execute if this is an old cmd which is already executed
-		// these old cmds are included when cl_packetdup > 0
-		if ( cmds[i].serverTime <= cl->lastUsercmd.serverTime ) {
+		// Legacy peers and locally generated bot commands have no stable
+		// commandId.  Keep the original serverTime guard for them.
+		if ( cmds[i].commandId == 0 ) {
+			if ( cmds[i].serverTime <= cl->lastUsercmd.serverTime ) {
+				continue;
+			}
+			SV_ClientThink( cl, &cmds[i] );
 			continue;
 		}
-		SV_ClientThink (cl, &cmds[ i ]);
+
+		commandId = (unsigned int)cmds[i].commandId;
+		if ( !cl->commandIdInitialized ) {
+			// The first command of a new session may start at any value.
+			// Accept it as the baseline and apply it below.
+			cl->lastAppliedCommandId = cmds[i].commandId - 1;
+			cl->commandIdInitialized = qtrue;
+		}
+
+		// A late duplicate or a command from before the reconnect is
+		// rejected by id, even if its serverTime is newer.
+		if ( !SV_CommandIdNewer( commandId, (unsigned int)cl->lastAppliedCommandId ) ) {
+			continue;
+		}
+
+		verdict = IDM_Classify( &cl->cmdWindow, commandId );
+		if ( verdict == IDM_DUPLICATE || verdict == IDM_STALE ) {
+			continue;
+		}
+
+		if ( commandId == (unsigned int)cl->lastAppliedCommandId + 1u ) {
+			SV_ApplyUserCommand( cl, &cmds[i] );
+			SV_DrainReorderedCommands( cl );
+		} else {
+			// A packet was lost or reordered.  Hold the newer command
+			// instead of executing it before the missing one.
+			SV_ReorderCommand( cl, &cmds[i] );
+		}
+	}
+
+	// A permanently lost command must not freeze input forever.  After a
+	// bounded wait, skip the gap; the next authoritative snapshot corrects
+	// the position, and the game-layer id guard still prevents double fire.
+	if ( cl->reorderedCount > 0 &&
+		svs.time - cl->reorderedFirstTime > 500 ) {
+		SV_BreakReorderGap( cl );
 	}
 }
 

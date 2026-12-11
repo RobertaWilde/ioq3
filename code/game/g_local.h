@@ -266,6 +266,7 @@ struct gclient_s {
 	int			lastCmdTime;		// level.time of last usercmd_t, for EF_CONNECTION
 									// we can't just use pers.lastCommand.time, because
 									// of the g_sycronousclients case
+	int			lastCommandId;		// commandId of the last usercmd_t allowed to run
 	int			buttons;
 	int			oldbuttons;
 	int			latched_buttons;

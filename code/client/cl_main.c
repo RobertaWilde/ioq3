@@ -75,6 +75,7 @@ cvar_t	*cl_showSend;
 cvar_t	*cl_timedemo;
 cvar_t	*cl_timedemoLog;
 cvar_t	*cl_autoRecordDemo;
+cvar_t	*cl_netSession;
 cvar_t	*cl_aviFrameRate;
 cvar_t	*cl_aviMotionJpeg;
 cvar_t	*cl_forceavidemo;
@@ -3679,6 +3680,17 @@ void CL_Init( void ) {
 	Cvar_Get ("teamtask", "0", CVAR_USERINFO );
 	Cvar_Get ("sex", "male", CVAR_USERINFO | CVAR_ARCHIVE );
 	Cvar_Get ("cl_anonymous", "0", CVAR_USERINFO | CVAR_ARCHIVE );
+	cl_netSession = Cvar_Get ("cl_netsession", "0", CVAR_USERINFO | CVAR_ROM);
+	if ( strtoul( cl_netSession->string, NULL, 10 ) == 0 ) {
+		unsigned int token = (unsigned int)Com_Milliseconds();
+		token ^= (unsigned int)(intptr_t)&cl_netSession;
+		token ^= (unsigned int)rand() << 16;
+		token ^= (unsigned int)rand();
+		if ( token == 0 ) {
+			token = 1;
+		}
+		Cvar_Set( "cl_netsession", va( "%u", token ) );
+	}
 
 	Cvar_Get ("password", "", CVAR_USERINFO);
 	Cvar_Get ("cg_predictItems", "1", CVAR_USERINFO | CVAR_ARCHIVE );

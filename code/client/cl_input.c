@@ -26,6 +26,12 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 unsigned	frame_msec;
 int			old_com_frameTime;
 
+// Monotonic source of usercmd commandId values.  Deliberately kept outside
+// the per-connection cl state (which is cleared on reconnect): a command
+// keeps the same id for its whole lifetime, including retransmission after
+// a reconnect, so the server can identify duplicates by identity.
+static unsigned int cl_globalCommandId = 1;
+
 /*
 ===============================================================================
 
@@ -585,6 +591,11 @@ usercmd_t CL_CreateCmd( void ) {
 	CL_AdjustAngles ();
 	
 	Com_Memset( &cmd, 0, sizeof( cmd ) );
+
+	cmd.commandId = (int)cl_globalCommandId;
+	do {
+		cl_globalCommandId++;
+	} while ( cl_globalCommandId == 0 );
 
 	CL_CmdButtons( &cmd );
 
